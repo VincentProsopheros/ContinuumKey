@@ -34,17 +34,38 @@ jobs:
           if [ -n "$last" ] && [ "$last" -ge "$patch" ]; then patch=$((last + 1)); fi
           echo "version=$series.$patch" | tee -a "$GITHUB_OUTPUT"
 
+  # Windows and Linux must pass before anything is built. macOS is tested separately (below),
+  # so that a shortage of GitHub's Mac machines can't hold up a release.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - name: Software graphics driver
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Test
+        shell: bash
+        run: cargo test --locked -p ck-core -p continuumkey-setup -p continuumkey -- --test-threads=1 2>&1 | tee test.log
+      # Puts the reason on the run's summary page, so it can be read without the full log.
+      - name: Explain failure
+        if: failure()
+        shell: bash
+        run: |
+          grep -nE -A8 "panicked at|^error|process didn't exit|FAILED" test.log | head -60 | cut -c1-300 > why.txt || true
+          { echo '```'; cat why.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Tests failed::$(head -c 3000 why.txt | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+
+  # Same tests on macOS. Nothing waits for this job: if it fails, or never gets a machine,
+  # the release still goes out. Its result shows on the run page.
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
       - name: Test
         shell: bash
         run: cargo test --locked -p ck-core -p continuumkey-setup -p continuumkey -- --test-threads=1 2>&1 | tee test.log
@@ -64,16 +85,14 @@ jobs:
       matrix:
         include:
           - { name: windows, os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { name: macos, os: macos-latest, target: aarch64-apple-darwin, extra: x86_64-apple-darwin }
           - { name: linux, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { name: linux-arm, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     env:
       CK_VERSION: ${{ needs.version.outputs.version }}
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
-      - run: rustup target add ${{ matrix.target }} ${{ matrix.extra }}
+      - run: rustup target add ${{ matrix.target }}
       # Links against an old glibc, so the programs also run on older systems.
       - name: Install zig
         if: runner.os == 'Linux'
@@ -90,11 +109,36 @@ jobs:
           path: part.tar
           retention-days: 5
 
+  # Optional, like the macOS tests: if GitHub has no Mac to spare, or this fails, the
+  # release goes out for Windows and Linux only, and says so.
+  part-macos:
+    needs: [version, test]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CK_VERSION: ${{ needs.version.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo xtask part aarch64-apple-darwin
+      - run: tar -cf part.tar -C dist/parts .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-macos
+          path: part.tar
+          retention-days: 5
+
   kit:
-    needs: [version, part]
+    needs: [version, part, part-macos]
+    # Runs once the macOS build has finished, failed or been given up on. Windows and Linux
+    # are required.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.part.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       CK_VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      mac: ${{ steps.kit.outputs.mac }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -103,13 +147,20 @@ jobs:
           path: parts
       # zip opens with a double-click on every system, and made here it keeps the
       # executable bits for macOS and Linux.
-      - run: |
+      - id: kit
+        run: |
           mkdir -p dist/parts
           for part in parts/*/part.tar; do tar -xf "$part" -C dist/parts; done
           cargo xtask kit
-          for system in windows-x86_64 macos linux-x86_64 linux-aarch64; do
+          for system in windows-x86_64 linux-x86_64 linux-aarch64; do
             grep -q "\"$system\"" dist/ContinuumKey-Setup/payload.json || { echo "$system is missing"; exit 1; }
           done
+          if grep -q '"macos"' dist/ContinuumKey-Setup/payload.json; then
+            echo "mac=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac=no" >> "$GITHUB_OUTPUT"
+            echo "::warning title=No macOS build::This installer has no Mac program. The next push will try again."
+          fi
           name="ContinuumKey-Setup-v$CK_VERSION.zip"
           (cd dist && zip -qr "../$name" ContinuumKey-Setup)
           sha256sum "$name" | tee "$name.sha256"
@@ -121,7 +172,7 @@ jobs:
           compression-level: 0
 
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: ${{ !cancelled() && needs.kit.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     needs: [version, kit]
     runs-on: ubuntu-latest
     # The only job allowed to change anything in the repository.
@@ -131,6 +182,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
+      MAC: ${{ needs.kit.outputs.mac }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -138,17 +190,24 @@ jobs:
       - name: Tag and publish
         run: |
           sha256sum -c ContinuumKey-Setup-v*.sha256
-          cat > notes.md <<'EOF'
-          Download **ContinuumKey-Setup-v[version].zip** below and unpack all of it. Then run:
+          if [ "$MAC" = yes ]; then
+            mac='- **macOS:** in Terminal, run `xattr -dr com.apple.quarantine` followed by the path of the unpacked folder. Then open `ContinuumKey-Setup`.'
+          else
+            mac='- **macOS:** not included in this release, because the Mac build was not available. Drives prepared with it will not open on Macs; use an earlier or later release that includes macOS.'
+          fi
+          cat > notes.md <<EOF
+          Download **ContinuumKey-Setup-v$VERSION.zip** below and unpack all of it. Then run:
 
-          - **Windows:** `ContinuumKey-Setup.exe`
-          - **macOS:** in Terminal, run `xattr -dr com.apple.quarantine` followed by the path of the unpacked folder. Then open `ContinuumKey-Setup`.
-          - **Linux:** `./ContinuumKey-Setup-Linux`, or `./ContinuumKey-Setup-Linux-ARM` on ARM
+          - **Windows:** \`ContinuumKey-Setup.exe\`
+          $mac
+          - **Linux:** \`./ContinuumKey-Setup-Linux\`, or \`./ContinuumKey-Setup-Linux-ARM\` on ARM
 
           The installer erases the USB drive you choose. To update an existing ContinuumKey drive, choose it and then **Update**: your records are kept.
 
-          The programs are not signed, so your system may warn about them. The `.sha256` file lets you check the download.
+          The programs are not signed, so your system may warn about them. The \`.sha256\` file lets you check the download.
           EOF
+          title="ContinuumKey $VERSION"
+          [ "$MAC" = yes ] || title="$title (Windows and Linux only)"
           gh release create "v$VERSION" ContinuumKey-Setup-v* \
-            --target "$GITHUB_SHA" --title "ContinuumKey $VERSION" \
+            --target "$GITHUB_SHA" --title "$title" \
             --notes-file notes.md --generate-notes

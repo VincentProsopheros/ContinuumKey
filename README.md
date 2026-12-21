@@ -20,6 +20,8 @@ it. Run the installer for your system:
 | Linux | `./ContinuumKey-Setup-Linux`, or `./ContinuumKey-Setup-Linux-ARM` on ARM |
 
 The programs aren't signed, so your system may warn about them.
+Occasionally a release lacks macOS, when GitHub had no Mac to build it on; its title then says
+"Windows and Linux only".
 
 ## Screenshots
 

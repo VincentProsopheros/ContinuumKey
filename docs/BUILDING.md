@@ -30,8 +30,12 @@ macOS programs must be built on a Mac, because Apple's SDK is required.
 ## Releases
 
 Every push to `main` runs the tests, builds Windows, macOS (Intel and Apple Silicon) and Linux
-(x86-64 and ARM), and, if all of that succeeds, tags the commit and publishes the installer as a
-GitHub release. Pushes to other branches and pull requests are built but not published.
+(x86-64 and ARM), then tags the commit and publishes the installer as a GitHub release. Pushes to other branches and pull requests are built but not published.
+
+Windows and Linux must pass their tests and build. macOS is optional, because GitHub sometimes has
+no Mac machines to spare: if its tests or build fail or never start, the release still goes out. A release
+without macOS says so in its title and notes, and drives prepared with it won't open on Macs. The next
+push tries again.
 
 - The first release of a series uses the version in `Cargo.toml`. After that the last number goes up
   by one each time: 1.0.0, 1.0.1, 1.0.2. For a new series, change the version in `Cargo.toml` to, say,
