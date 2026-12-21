@@ -10,13 +10,10 @@ use std::time::{Duration, Instant};
 use ck_core::drive::Drive;
 use ck_core::vault::Vault;
 use ck_core::{Progress, human_size};
-use ck_ui::{
-    AMBER, GREEN, LINE, PANEL, RED, Task, card, column, danger, error, finished, muted, note, primary, right, subtitle,
-    title,
-};
+use ck_ui::{Task, card, color, column, danger, error, finished, muted, note, primary, right, subtitle, title};
 use eframe::egui::{
-    self, Button, CentralPanel, CursorIcon, Frame, ProgressBar, RichText, Sense, Stroke, StrokeKind, TextEdit,
-    TextureHandle, Ui, vec2,
+    self, Button, CentralPanel, CursorIcon, Frame, RichText, Sense, Stroke, StrokeKind, TextEdit, TextureHandle, Ui,
+    vec2,
 };
 
 use disks::{Disk, MIN_SIZE};
@@ -126,7 +123,7 @@ impl Installer {
                 None => {
                     title(ui, what);
                     let progress = task.as_ref().map_or(0.0, |t| t.progress.fraction());
-                    ui.add(ProgressBar::new(progress).show_percentage());
+                    ui.add(ck_ui::progress(progress).show_percentage());
                     muted(
                         ui,
                         "Don't unplug the drive. If the system asks for permission, that is this installer wanting to format it.",
@@ -151,7 +148,7 @@ impl Installer {
                 ui.label("Looking for USB drives…");
             });
         } else if self.disks.is_empty() {
-            note(ui, AMBER, "No USB drive found. Plug one in; it will appear here.");
+            note(ui, color::warning(), "No USB drive found. Plug one in; it will appear here.");
         }
         let mut chosen = None;
         for disk in &self.disks {
@@ -178,7 +175,7 @@ impl Installer {
                 ui.add_space(8.0);
                 note(
                     ui,
-                    AMBER,
+                    color::warning(),
                     &format!(
                         "This copy of the installer has no program for {}. The drive won't open on those computers. Use the complete installer if you can.",
                         missing.join(" or ")
@@ -225,13 +222,15 @@ impl Installer {
                 check = Some(Task::spawn(ui.ctx(), move |p: &Progress| payload?.compare(&root, p)));
             }
             if let Some(task) = &check {
-                ui.add(ProgressBar::new(task.progress.fraction()));
+                ui.add(ck_ui::progress(task.progress.fraction()));
             }
             match &result {
-                Some(bad) if bad.is_empty() => note(ui, GREEN, "The programs are exactly those of this installer."),
+                Some(bad) if bad.is_empty() => {
+                    note(ui, color::success(), "The programs are exactly those of this installer.")
+                }
                 Some(bad) => note(
                     ui,
-                    RED,
+                    color::danger(),
                     &format!(
                         "Different from this installer's: {}. If you didn't install another version, choose Update to replace them.",
                         bad.join(", ")
@@ -243,7 +242,7 @@ impl Installer {
         card(ui, |ui| {
             subtitle(ui, "Erase and start over");
             if Vault::exists(&drive.vault_dir()) {
-                ui.colored_label(RED, "There is a vault on this drive. Erasing destroys it.");
+                ui.colored_label(color::danger(), "There is a vault on this drive. Erasing destroys it.");
             }
             if ui.add_enabled(idle, Button::new("Erase…")).clicked() {
                 next = Some(false);
@@ -263,9 +262,13 @@ impl Installer {
         title(ui, "Erase this drive?");
         disk_row(ui, &disk, false);
         if disk.used() > 50_000_000 {
-            note(ui, RED, &format!("It holds {} of files. They will be gone for good.", human_size(disk.used())));
+            note(
+                ui,
+                color::danger(),
+                &format!("It holds {} of files. They will be gone for good.", human_size(disk.used())),
+            );
         } else {
-            note(ui, AMBER, "Everything on it will be gone for good.");
+            note(ui, color::warning(), "Everything on it will be gone for good.");
         }
         let label = ui.label(format!("Type {CONFIRMATION} to continue"));
         ui.add(TextEdit::singleline(&mut typed).desired_width(160.0)).labelled_by(label.id);
@@ -282,7 +285,7 @@ impl Installer {
 
     fn done(&mut self, ui: &mut Ui, root: PathBuf) {
         title(ui, "The drive is ready");
-        note(ui, GREEN, "Every file was written and checked.");
+        note(ui, color::success(), "Every file was written and checked.");
         ui.label(
             "Next, start ContinuumKey from the drive to choose a passphrase and make your key card. Have a pen ready.",
         );
@@ -316,14 +319,18 @@ fn start_app(app: &Path) -> Result<(), String> {
 }
 
 fn disk_row(ui: &mut Ui, disk: &Disk, enabled: bool) -> egui::Response {
-    let frame = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(8).inner_margin(14);
+    let frame = Frame::new()
+        .fill(color::canvas())
+        .stroke(Stroke::new(1.0, color::hairline()))
+        .corner_radius(ck_ui::radius::CARD)
+        .inner_margin(16);
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.vertical(|ui| {
             let name = if disk.name.is_empty() { "USB drive" } else { &disk.name };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(name).size(17.0).family(ck_ui::bold()));
-                right(ui, |ui| ui.label(RichText::new(human_size(disk.size)).size(17.0)));
+                ui.label(RichText::new(name).size(16.0).family(ck_ui::bold()));
+                right(ui, |ui| ui.label(RichText::new(human_size(disk.size)).size(15.0)));
             });
             let volumes: Vec<String> = disk
                 .volumes
@@ -337,9 +344,9 @@ fn disk_row(ui: &mut Ui, disk: &Disk, enabled: bool) -> egui::Response {
             let contents = if volumes.is_empty() { "empty or unreadable".into() } else { volumes.join(", ") };
             muted(ui, format!("{contents}  ·  {} in use", human_size(disk.used())));
             if disk.read_only {
-                ui.colored_label(AMBER, "Write-protected: look for a small switch on the drive.");
+                ui.colored_label(color::warning(), "Write-protected: look for a small switch on the drive.");
             } else if disk.size < MIN_SIZE {
-                ui.colored_label(AMBER, "Too small.");
+                ui.colored_label(color::warning(), "Too small.");
             }
         });
     });
@@ -348,7 +355,12 @@ fn disk_row(ui: &mut Ui, disk: &Disk, enabled: bool) -> egui::Response {
         let name = format!("Choose {}", disk.name);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if r.hovered() || r.has_focus() {
-            ui.painter().rect_stroke(r.rect, 8.0, Stroke::new(1.5, AMBER), StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                r.rect,
+                ck_ui::radius::CARD,
+                Stroke::new(1.0, color::strong()),
+                StrokeKind::Inside,
+            );
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
     }
@@ -358,13 +370,15 @@ fn disk_row(ui: &mut Ui, disk: &Disk, enabled: bool) -> egui::Response {
 impl eframe::App for Installer {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ck_ui::begin_frame(&ctx);
         self.refresh(&ctx);
         // Closing now would leave a half-prepared drive.
         if matches!(self.step, Step::Working(..)) && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        CentralPanel::default().frame(Frame::new().fill(ck_ui::NAVY)).show(ui, |ui| {
+        CentralPanel::default().frame(Frame::new().fill(ck_ui::color::canvas())).show(ui, |ui| {
             column(ui, 640.0, |ui| self.show(ui));
         });
+        ck_ui::focus_ring(&ctx);
     }
 }

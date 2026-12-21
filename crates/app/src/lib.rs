@@ -18,7 +18,7 @@ use ck_core::crypto::KdfParams;
 use ck_core::drive::Drive;
 use ck_core::vault::{SecondFactor, Vault};
 use ck_core::{Progress, date, files};
-use ck_ui::{MUTED, Task, column, error, finished, muted, note, primary, title};
+use ck_ui::{Task, color, column, error, finished, muted, note, primary, title};
 use eframe::egui::{self, Align2, CentralPanel, Frame, Key, Margin, RichText, TextEdit, TextureHandle, Ui, vec2};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -166,7 +166,7 @@ impl App {
             ui.label("ContinuumKey runs from a USB drive that was prepared by its installer, and stores nothing anywhere else.");
             note(
                 ui,
-                ck_ui::AMBER,
+                ck_ui::color::warning(),
                 "If you just unplugged the drive, plug it back in. Otherwise run ContinuumKey-Setup to prepare one.",
             );
             muted(ui, "If you copied this program off the drive, start it with:  --root <path of the drive>");
@@ -176,7 +176,7 @@ impl App {
     fn header(&self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.image((self.logo.id(), vec2(112.0, 112.0)));
-            ui.label(RichText::new("ContinuumKey").size(28.0).family(ck_ui::bold()));
+            ui.label(RichText::new("ContinuumKey").size(28.0).family(ck_ui::bold()).extra_letter_spacing(-0.7));
         });
         ui.add_space(12.0);
     }
@@ -192,7 +192,7 @@ impl Unlock {
         }
         let busy = self.task.is_some();
         if !self.notice.is_empty() {
-            note(ui, ck_ui::AMBER, &self.notice);
+            note(ui, ck_ui::color::warning(), &self.notice);
         }
         let mut submit = false;
         ui.add_enabled_ui(!busy, |ui| {
@@ -319,14 +319,15 @@ fn save_key_file(card: &ck_core::crypto::CardSecret, drive: &Drive) -> Option<Re
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        ck_ui::NAVY.to_normalized_gamma_f32()
+        ck_ui::color::canvas().to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ck_ui::begin_frame(&ctx);
         self.watch(&ctx);
         self.encyclopedia.poll(&ctx);
-        let frame = Frame::new().fill(ck_ui::NAVY).inner_margin(Margin::same(0));
+        let frame = Frame::new().fill(ck_ui::color::canvas()).inner_margin(Margin::same(0));
         let next = CentralPanel::default().frame(frame).show(ui, |ui| match &mut self.screen {
             Screen::NotPrepared => {
                 self.not_prepared(ui);
@@ -357,8 +358,9 @@ impl eframe::App for App {
         if !matches!(self.screen, Screen::Open(_)) {
             let at = ctx.content_rect().right_bottom() - vec2(10.0, 8.0);
             let small = egui::FontId::proportional(12.0);
-            ui.painter().text(at, Align2::RIGHT_BOTTOM, version, small, MUTED);
+            ui.painter().text(at, Align2::RIGHT_BOTTOM, version, small, color::muted());
         }
+        ck_ui::focus_ring(&ctx);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

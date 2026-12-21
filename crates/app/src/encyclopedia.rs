@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use ck_core::library::{self, DownloadProgress, Installed, LANGUAGES, Offer, RESERVE};
 use ck_core::{Progress, human_size};
-use ck_ui::{AMBER, GREEN, MUTED, Task, card, confirm, error, finished, muted, note, primary, right, subtitle, title};
-use eframe::egui::{self, Button, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
+use ck_ui::{Task, card, color, confirm, error, finished, muted, note, primary, right, subtitle, title};
+use eframe::egui::{self, Button, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::reader::Reader;
 
@@ -120,7 +120,7 @@ impl Encyclopedia {
             ui.label("Keep a copy of Wikipedia on this drive and read it without internet. It opens inside this app, so nothing is left behind on the computer.");
             error(ui, &self.error);
             if !self.message.is_empty() {
-                note(ui, GREEN, &self.message);
+                note(ui, color::success(), &self.message);
             }
             self.on_drive(ui);
             self.transfers(ui);
@@ -151,7 +151,7 @@ impl Encyclopedia {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&item.title).size(17.0).family(ck_ui::bold()));
+                        ui.label(RichText::new(&item.title).size(16.0).family(ck_ui::bold()));
                         let articles = group_digits(item.articles.into());
                         muted(ui, format!("{}  ·  {articles} titles  ·  {}", item.date, human_size(item.size)));
                     });
@@ -169,7 +169,7 @@ impl Encyclopedia {
         for name in &self.damaged {
             note(
                 ui,
-                AMBER,
+                color::warning(),
                 &format!(
                     "{name} can't be opened; it may be damaged. Delete it from the drive's .continuumkey/library folder and download it again."
                 ),
@@ -196,10 +196,10 @@ impl Encyclopedia {
                 let (done, total) = task.progress.receive.get();
                 let checking = total > 0 && done >= total;
                 if checking {
-                    ui.add(ProgressBar::new(task.progress.verify.fraction()).show_percentage());
+                    ui.add(ck_ui::progress(task.progress.verify.fraction()).show_percentage());
                     muted(ui, "Reading it back from the drive to be sure every byte arrived…");
                 } else {
-                    ui.add(ProgressBar::new(task.progress.receive.fraction()).show_percentage());
+                    ui.add(ck_ui::progress(task.progress.receive.fraction()).show_percentage());
                     muted(ui, format!("{} of {}", human_size(done), human_size(total.max(offer.size))));
                 }
                 ui.horizontal(|ui| {
@@ -213,7 +213,7 @@ impl Encyclopedia {
         if let Some(task) = &self.importing {
             card(ui, |ui| {
                 ui.label("Copying to the drive");
-                ui.add(ProgressBar::new(task.progress.fraction()).show_percentage());
+                ui.add(ck_ui::progress(task.progress.fraction()).show_percentage());
                 if ui.button("Cancel").clicked() {
                     task.progress.cancel();
                 }
@@ -285,9 +285,9 @@ impl Encyclopedia {
                         let partial = library::already_received(offer, &self.dir) > 0;
                         let label = if partial { "Continue" } else { "Download" };
                         if have.contains(&std::ffi::OsStr::new(offer.file_name())) {
-                            ui.colored_label(GREEN, "On this drive");
+                            ui.colored_label(color::success(), "On this drive");
                         } else if !partial && !fits(offer) {
-                            ui.colored_label(MUTED, "Doesn't fit");
+                            ui.colored_label(color::muted(), "Doesn't fit");
                         } else if ui.add_enabled(self.download.is_none(), Button::new(label)).clicked() {
                             start = Some(offer.clone());
                         }
@@ -296,7 +296,7 @@ impl Encyclopedia {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(edition_name(offer)).family(ck_ui::bold()));
                                 if best.as_ref() == Some(&offer.url) {
-                                    ui.colored_label(AMBER, "Most complete that fits");
+                                    ui.colored_label(color::warning(), "Most complete that fits");
                                 }
                             });
                             let articles = group_digits(offer.articles);

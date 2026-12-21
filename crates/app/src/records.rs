@@ -8,8 +8,8 @@ use ck_core::drive::Drive;
 use ck_core::model::{Attachment, Category, Entry, Field};
 use ck_core::vault::Vault;
 use ck_core::{Progress, date, files, human_size};
-use ck_ui::{AMBER, MUTED, Task, card, confirm, danger, error, finished, muted, note, primary, right, subtitle, title};
-use eframe::egui::{self, Panel, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
+use ck_ui::{Task, card, color, confirm, danger, error, finished, muted, note, primary, right, subtitle, title};
+use eframe::egui::{self, Panel, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::check_not_on_drive;
 use crate::clip::Clip;
@@ -253,7 +253,7 @@ impl Records {
         let Some(e) = self.selected.as_ref().and_then(|id| vault.entry(id)).cloned() else { return };
         title(ui, &e.title);
         let (owner, color) = owner_text(&e);
-        ui.label(RichText::new(owner).size(17.0).family(ck_ui::bold()).color(color));
+        ui.label(RichText::new(owner).size(15.0).family(ck_ui::medium()).color(color));
         muted(ui, format!("{}  ·  updated {}", e.category.name(), date::format_date(e.updated)));
         if !vault.read_only() {
             ui.horizontal(|ui| {
@@ -274,7 +274,7 @@ impl Records {
         }
         error(ui, &self.error);
         if !self.message.is_empty() {
-            note(ui, AMBER, &self.message);
+            note(ui, color::warning(), &self.message);
         }
 
         let filled: Vec<(usize, &Field)> = e.fields.iter().enumerate().filter(|(_, f)| !f.value.is_empty()).collect();
@@ -282,7 +282,7 @@ impl Records {
             card(ui, |ui| {
                 for (i, f) in filled {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&f.label).small().color(MUTED));
+                        ui.label(ck_ui::caption(&f.label));
                         right(ui, |ui| {
                             if ui.small_button("Copy").clicked() {
                                 clip.copy(&f.value);
@@ -301,12 +301,12 @@ impl Records {
                     });
                     let hide = f.hidden && !self.revealed.contains(&i);
                     // A fixed number of dots, so as not to give away the length.
-                    ui.label(RichText::new(if hide { "••••••••" } else { &f.value }).size(17.0));
+                    ui.label(RichText::new(if hide { "••••••••" } else { &f.value }).size(15.0));
                     ui.add_space(4.0);
                 }
                 if !e.expires.is_empty() {
-                    ui.label(RichText::new("Expires / review").small().color(MUTED));
-                    ui.label(RichText::new(&e.expires).size(17.0));
+                    ui.label(ck_ui::caption("Expires / review"));
+                    ui.label(RichText::new(&e.expires).size(15.0));
                 }
             });
         }
@@ -336,7 +336,7 @@ impl Records {
             });
         }
         if let Some(task) = &self.exporting {
-            ui.add(ProgressBar::new(task.progress.fraction()));
+            ui.add(ck_ui::progress(task.progress.fraction()));
         }
 
         if self.confirm_delete {
@@ -551,7 +551,7 @@ impl Editor {
         let label = ui.label("Expires or needs review on (YYYY-MM-DD, optional)");
         ui.add(TextEdit::singleline(&mut e.expires).hint_text("2030-06-30").desired_width(140.0)).labelled_by(label.id);
         if !e.expires.is_empty() && date::parse_date(&e.expires).is_none() {
-            ui.colored_label(AMBER, "Write the date as year-month-day, like 2030-06-30.");
+            ui.colored_label(color::warning(), "Write the date as year-month-day, like 2030-06-30.");
         }
 
         subtitle(ui, "Notes");
@@ -579,7 +579,7 @@ impl Editor {
         for (name, task) in &self.adding {
             ui.horizontal(|ui| {
                 ui.label(name);
-                ui.add(ProgressBar::new(task.progress.fraction()).desired_width(200.0));
+                ui.add(ck_ui::progress(task.progress.fraction()).desired_width(200.0));
                 if danger(ui, true, "Stop").clicked() {
                     task.progress.cancel();
                 }

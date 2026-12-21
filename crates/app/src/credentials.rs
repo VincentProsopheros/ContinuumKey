@@ -3,7 +3,7 @@
 use ck_core::crypto::{self, CardSecret, TotpSecret, check_passphrase, suggest_passphrase, totp_base32, totp_uri};
 use ck_core::date;
 use ck_core::drive::Drive;
-use ck_ui::{AMBER, GREEN, card, error, muted, note, primary, subtitle, title};
+use ck_ui::{card, color, error, muted, note, primary, subtitle, title};
 use eframe::egui::{self, Color32, FontId, RichText, Sense, TextEdit, Ui, vec2};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -103,7 +103,7 @@ impl Credentials {
         };
         match &self.message {
             Ok(m) if m.is_empty() => {}
-            Ok(m) => note(ui, GREEN, m),
+            Ok(m) => note(ui, color::success(), m),
             Err(m) => error(ui, m),
         }
         outcome
@@ -114,7 +114,7 @@ impl Credentials {
         ui.label("Everything on this drive is encrypted with it. Several unrelated words are stronger, and easier to remember in a crisis, than one complicated word.");
         note(
             ui,
-            AMBER,
+            color::warning(),
             "If you forget it, nobody can recover your records. Keep a sealed written copy somewhere safe, apart from both the drive and the key card.",
         );
         if self.existing.is_some() {
@@ -137,18 +137,18 @@ impl Credentials {
         let strong = match &self.strength {
             Some((text, _)) if text.is_empty() => false,
             Some((_, Ok(()))) => {
-                ui.colored_label(GREEN, "Strong enough");
+                ui.colored_label(color::success(), "Strong enough");
                 true
             }
             Some((_, Err(why))) => {
-                ui.colored_label(AMBER, why);
+                ui.colored_label(color::warning(), why);
                 false
             }
             None => false,
         };
         let same = self.passphrase == self.again;
         if !self.again.is_empty() && !same {
-            ui.colored_label(AMBER, "The two don't match yet.");
+            ui.colored_label(color::warning(), "The two don't match yet.");
         }
         let current_ok = self.existing.is_none() || !self.current.is_empty();
         match buttons(ui, strong && same && current_ok, "Continue") {
@@ -212,13 +212,13 @@ impl Credentials {
         card(ui, |ui| {
             ui.vertical_centered(|ui| {
                 for line in [&code[..14], &code[15..29], &code[30..]] {
-                    ui.label(RichText::new(line).font(FontId::monospace(26.0)).color(AMBER));
+                    ui.label(RichText::new(line).font(FontId::monospace(24.0)).color(color::text()));
                 }
             });
         });
         note(
             ui,
-            AMBER,
+            color::warning(),
             "Keep it away from the drive. Make a second copy for someone you trust or a safe-deposit box: without the card, the passphrase alone won't open the vault.",
         );
         if ui.button("Also save as a key file…").on_hover_text("For your phone or another USB drive").clicked() {

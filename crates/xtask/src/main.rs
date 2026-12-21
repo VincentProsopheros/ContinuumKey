@@ -262,7 +262,9 @@ fn kit() -> Result {
     fs::create_dir_all(payload.join(drive::SYSTEM_DIR))?;
     fs::copy("assets/icon.ico", payload.join(&icon))?;
     fs::create_dir_all(payload.join("licenses"))?;
-    fs::copy("assets/fonts/OFL.txt", payload.join("licenses/NotoSans-OFL.txt"))?;
+    for licence in ["Inter-OFL.txt", "JetBrainsMono-OFL.txt"] {
+        fs::copy(Path::new("assets/fonts").join(licence), payload.join("licenses").join(licence))?;
+    }
 
     let mut hashes = BTreeMap::new();
     for file in walk(&payload)? {

@@ -7,7 +7,7 @@ use ck_core::crypto::KdfParams;
 use ck_core::drive::Drive;
 use ck_core::vault::{Vault, copy_vault, find_vault};
 use ck_ui::{Task, card, error, finished, muted, primary, subtitle, title};
-use eframe::egui::{ProgressBar, Ui};
+use eframe::egui::Ui;
 
 use crate::Next;
 use crate::credentials::{Credentials, Outcome};
@@ -46,7 +46,7 @@ impl Setup {
         }
         if let Some(task) = &self.restoring {
             title(ui, "Restoring");
-            ui.add(ProgressBar::new(task.progress.fraction()).show_percentage());
+            ui.add(ck_ui::progress(task.progress.fraction()).show_percentage());
             if ui.button("Cancel").clicked() {
                 task.progress.cancel();
             }

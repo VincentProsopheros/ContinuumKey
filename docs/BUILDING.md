@@ -60,6 +60,7 @@ drivers, hence `--test-threads=1`.
 | `CK_TEST_ZIM` | Path of a Wikipedia archive for the reader tests. Use a `wikipedia_en_ray-charles_maxi_*.zim` (3 to 30 MB) from <https://download.kiwix.org/zim/wikipedia/>. Without it those tests skip themselves. |
 | `CK_SHOTS` | Folder for screenshots of every screen, such as those in `docs/screenshots`. The installer's may show paths from your computer. |
 | `CK_RENDERER=glow` | Makes the app try OpenGL first |
+| `CK_THEME=light` or `dark` | Overrides the system's light or dark setting, in the programs and in screenshots |
 
 `cargo test -p ck-core --test archive -- --ignored` also tests a real download.
 

@@ -7,9 +7,7 @@ use ck_core::Progress;
 use ck_core::model::Attachment;
 use ck_core::vault::Blobs;
 use ck_ui::{Task, error, finished, muted, right, title};
-use eframe::egui::{
-    self, Button, Color32, ColorImage, ProgressBar, ScrollArea, TextEdit, TextureHandle, TextureOptions, Ui, vec2,
-};
+use eframe::egui::{self, Button, Color32, ColorImage, ScrollArea, TextEdit, TextureHandle, TextureOptions, Ui, vec2};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
@@ -121,7 +119,7 @@ impl Viewer {
         match &mut self.content {
             Content::Loading(task) => {
                 muted(ui, "Decrypting…");
-                ui.add(ProgressBar::new(task.as_ref().map_or(1.0, |t| t.progress.fraction())));
+                ui.add(ck_ui::progress(task.as_ref().map_or(1.0, |t| t.progress.fraction())));
             }
             Content::Failed(e) => error(ui, e),
             Content::Text(text) => {

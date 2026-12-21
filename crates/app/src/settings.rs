@@ -2,7 +2,7 @@
 
 use ck_core::drive::Drive;
 use ck_core::vault::Vault;
-use ck_ui::{AMBER, GREEN, card, error, muted, note, subtitle, title};
+use ck_ui::{card, color, error, muted, note, subtitle, title};
 use eframe::egui::{ComboBox, ScrollArea, Ui};
 
 use crate::credentials::{Credentials, Existing, Outcome};
@@ -48,10 +48,10 @@ impl SettingsPage {
             title(ui, "Settings");
             error(ui, &self.error);
             if !self.message.is_empty() {
-                note(ui, GREEN, &self.message);
+                note(ui, color::success(), &self.message);
             }
             if vault.read_only() {
-                note(ui, AMBER, "Settings can't be changed while the vault is open read-only.");
+                note(ui, color::warning(), "Settings can't be changed while the vault is open read-only.");
                 return;
             }
             card(ui, |ui| {

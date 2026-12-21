@@ -6,8 +6,8 @@ use ck_core::drive::Drive;
 use ck_core::model::{Category, Entry};
 use ck_core::vault::{Vault, copy_vault};
 use ck_core::{Progress, date, files, library, report};
-use ck_ui::{AMBER, GREEN, RED, Task, card, confirm, error, finished, muted, note, primary, subtitle, title};
-use eframe::egui::{ProgressBar, ScrollArea, Ui};
+use ck_ui::{Task, card, color, confirm, error, finished, muted, note, primary, subtitle, title};
+use eframe::egui::{ScrollArea, Ui};
 
 use crate::check_not_on_drive;
 
@@ -63,7 +63,7 @@ impl Upkeep {
             title(ui, "Backup & checks");
             error(ui, &self.error);
             if !self.message.is_empty() {
-                note(ui, GREEN, &self.message);
+                note(ui, color::success(), &self.message);
             }
             self.backup_card(ui, vault, drive);
             self.check_card(ui, vault, drive);
@@ -83,7 +83,7 @@ impl Upkeep {
             ui.label("USB drives fail, and get lost. Keep an encrypted copy on another drive, in another building if you can. To use it, prepare a new drive with the installer and choose Restore.");
             muted(ui, format!("Last backup: {}", when(vault.index().settings.last_backup)));
             if let Some(task) = &self.backup {
-                ui.add(ProgressBar::new(task.progress.fraction()).show_percentage());
+                ui.add(ck_ui::progress(task.progress.fraction()).show_percentage());
                 if ui.button("Cancel").clicked() {
                     task.progress.cancel();
                 }
@@ -114,7 +114,7 @@ impl Upkeep {
                 muted(ui, format!("Free space: {}", ck_core::human_size(free)));
             }
             if let Some(task) = &self.check {
-                ui.add(ProgressBar::new(task.progress.fraction()).show_percentage());
+                ui.add(ck_ui::progress(task.progress.fraction()).show_percentage());
                 if ui.button("Cancel").clicked() {
                     task.progress.cancel();
                 }
@@ -131,12 +131,12 @@ impl Upkeep {
             }
             let Some(f) = &self.findings else { return };
             if f.programs.is_empty() && f.attachments.is_empty() {
-                note(ui, GREEN, "Everything on the drive is intact.");
+                note(ui, color::success(), "Everything on the drive is intact.");
             }
             if !f.attachments.is_empty() {
                 note(
                     ui,
-                    RED,
+                    color::danger(),
                     &format!(
                         "Damaged files: {}. Restore them from a backup, and replace this drive.",
                         f.attachments.join(", ")
@@ -146,7 +146,7 @@ impl Upkeep {
             if !f.programs.is_empty() {
                 note(
                     ui,
-                    RED,
+                    color::danger(),
                     &format!(
                         "Damaged or altered programs: {}. If someone else had this drive, don't trust it: run the installer's Update from a computer you trust before entering your passphrase again.",
                         f.programs.join(", ")
@@ -156,7 +156,7 @@ impl Upkeep {
             if !f.foreign.is_empty() {
                 note(
                     ui,
-                    AMBER,
+                    color::warning(),
                     &format!(
                         "Not part of ContinuumKey: {}. This drive should hold nothing else. Don't open files you don't recognise.",
                         f.foreign.join(", ")

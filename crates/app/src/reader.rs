@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ck_core::Progress;
 use ck_core::article::{self, Block, Cell, Span};
 use ck_core::zim::{Hit, Zim, resolve_link};
-use ck_ui::{AMBER, LINE, LINK, MUTED, PANEL, RAISED, Task, bold, error, finished, italic, muted};
+use ck_ui::{Task, bold, color, error, finished, italic, muted};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Button, Color32, ColorImage, ComboBox, CursorIcon, FontFamily, FontId, Galley, Key, Pos2, Rect,
@@ -313,12 +313,12 @@ impl Reader {
                 if !marker.is_empty() {
                     let at = rect.min + vec2(left - 6.0, 0.0);
                     let font = FontId::proportional(TEXT_SIZE);
-                    ui.painter().text(at, egui::Align2::RIGHT_TOP, marker, font, MUTED);
+                    ui.painter().text(at, egui::Align2::RIGHT_TOP, marker, font, color::muted());
                 }
                 text(ui, rect.min + vec2(left, 0.0), galley, &links)
             }
             Block::Preformatted(code) => {
-                egui::Frame::new().fill(PANEL).inner_margin(8).show(ui, |ui| {
+                egui::Frame::new().fill(color::subtle()).inner_margin(8).show(ui, |ui| {
                     ScrollArea::horizontal().id_salt(code.as_ptr()).show(ui, |ui| ui.monospace(code));
                 });
                 None
@@ -363,13 +363,13 @@ impl Reader {
             Picture::Loading(_) => {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(size.x.max(120.0), size.y.clamp(60.0, 300.0)), Sense::hover());
-                ui.painter().rect_filled(rect, 4.0, PANEL);
+                ui.painter().rect_filled(rect, 4.0, color::subtle());
                 true
             }
             Picture::Failed => false,
         };
         if shown && !caption.is_empty() {
-            let text = egui::RichText::new(caption).small().color(MUTED);
+            let text = egui::RichText::new(caption).small().color(color::muted());
             clicked |= ui.add(egui::Label::new(text).sense(Sense::click())).clicked();
         }
         clicked
@@ -402,7 +402,7 @@ fn layout(spans: &[Span], width: f32, size: f32, strong: bool) -> (LayoutJob, Li
             _ => FontFamily::Proportional,
         };
         let size = if span.small { size * 0.78 } else { size };
-        let color = if span.link.is_some() { LINK } else { ck_ui::TEXT };
+        let color = if span.link.is_some() { color::link() } else { ck_ui::color::text() };
         let format = TextFormat { valign: Align::Center, ..TextFormat::simple(FontId::new(size, family), color) };
         job.append(&span.text, 0.0, format);
         let end = at + span.text.chars().count();
@@ -476,8 +476,8 @@ fn table(ui: &mut Ui, rows: &[Vec<Cell>], width: f32) -> Option<String> {
             let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
             for (x, w, galley, links, header) in cells {
                 let cell = Rect::from_min_size(pos2(rect.min.x + x, rect.min.y), vec2(w, height));
-                let fill = if header { RAISED } else { PANEL };
-                ui.painter().rect(cell, 0.0, fill, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                let fill = if header { color::subtle() } else { color::canvas() };
+                ui.painter().rect(cell, 0.0, fill, Stroke::new(1.0, color::hairline()), StrokeKind::Inside);
                 clicked = clicked.take().or(text(ui, cell.min + vec2(PAD, PAD), galley, &links));
             }
         }
@@ -489,7 +489,7 @@ fn table(ui: &mut Ui, rows: &[Vec<Cell>], width: f32) -> Option<String> {
         draw(ui);
     }
     if rows.len() > MAX_ROWS {
-        ui.colored_label(AMBER, format!("{} more rows aren't shown.", rows.len() - MAX_ROWS));
+        ui.colored_label(color::warning(), format!("{} more rows aren't shown.", rows.len() - MAX_ROWS));
     }
     ui.add_space(10.0);
     clicked

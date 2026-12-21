@@ -4,7 +4,7 @@ use ck_core::date;
 use ck_core::drive::Drive;
 use ck_core::model::{Category, ESSENTIALS, Entry};
 use ck_core::vault::Vault;
-use ck_ui::{AMBER, GREEN, LINE, MUTED, PANEL, RED, TEXT, card, confirm, error, muted, note, right, subtitle, title};
+use ck_ui::{card, color, confirm, error, muted, note, right, subtitle, title};
 use eframe::egui::{
     self, Button, CentralPanel, Frame, Label, Margin, Panel, RichText, ScrollArea, Sense, Stroke, TextEdit,
     TextureHandle, Ui, vec2,
@@ -76,26 +76,28 @@ impl Session {
         encyclopedia: &mut Encyclopedia,
     ) -> Next {
         let mut next = Next::Stay;
-        let nav = Frame::new().fill(PANEL).inner_margin(Margin::same(10));
-        Panel::left("nav").exact_size(230.0).resizable(false).frame(nav).show(ui, |ui| {
+        let nav = Frame::new().fill(color::subtle()).inner_margin(Margin::same(12));
+        Panel::left("nav").exact_size(240.0).resizable(false).frame(nav).show(ui, |ui| {
+            // White inputs stand out on the grey panel.
+            ui.visuals_mut().text_edit_bg_color = Some(color::canvas());
             self.navigation(ui, logo, encyclopedia, &mut next);
         });
-        let status = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 6));
+        let status = Frame::new().fill(color::subtle()).inner_margin(Margin::symmetric(16, 8));
         let copied = clip.seconds_left();
         if self.vault.read_only() || copied.is_some() {
             Panel::bottom("status").frame(status).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if self.vault.read_only() {
-                        ui.colored_label(AMBER, "Read-only: nothing on the drive will be changed.");
+                        ui.colored_label(color::warning(), "Read-only: nothing on the drive will be changed.");
                     }
                     if let Some(seconds) = copied {
-                        ui.colored_label(GREEN, format!("Copied. The clipboard is cleared in {seconds} s."));
+                        ui.colored_label(color::success(), format!("Copied. The clipboard is cleared in {seconds} s."));
                     }
                 });
             });
         }
 
-        let page = Frame::new().inner_margin(Margin::same(18));
+        let page = Frame::new().inner_margin(Margin::same(24));
         CentralPanel::default().frame(page).show(ui, |ui| {
             error(ui, &self.error);
             match self.view {
@@ -169,11 +171,7 @@ impl Session {
 
     fn nav_item(&mut self, ui: &mut Ui, view: View, name: &str, count: Option<usize>) {
         let count = count.filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default();
-        let button = Button::selectable(self.view == view, name)
-            .shortcut_text(RichText::new(count).color(MUTED))
-            .min_size(vec2(ui.available_width(), 30.0));
-        let r = ui.add(button);
-        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.view == view, name));
+        let r = ck_ui::nav_item(ui, self.view == view, name, &count);
         if r.clicked() && self.view != view {
             if view != View::All {
                 self.search.clear();
@@ -187,7 +185,7 @@ impl Session {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             title(ui, "Home");
             if self.vault.recovered() {
-                note(ui, RED, "The newest copy of your records was damaged, probably because the drive was unplugged while saving. An earlier copy has been loaded: check your latest changes, then make a backup.");
+                note(ui, color::danger(), "The newest copy of your records was damaged, probably because the drive was unplugged while saving. An earlier copy has been loaded: check your latest changes, then make a backup.");
             }
             self.reminders(ui, &mut action);
 
@@ -239,7 +237,7 @@ impl Session {
                 format!("The last backup was {age} days ago.")
             };
             ui.horizontal(|ui| {
-                note(ui, AMBER, &text);
+                note(ui, color::warning(), &text);
                 if ui.button("Back up").clicked() {
                     *action = Some((View::Upkeep, Action::None));
                 }
@@ -254,9 +252,9 @@ impl Session {
         due.sort_by_key(|(days, _)| *days);
         for (days, e) in due {
             let (color, mut text) = match days {
-                ..0 => (RED, format!("“{}” expired on {}.", e.title, e.expires)),
-                0 => (RED, format!("“{}” expires today.", e.title)),
-                _ => (AMBER, format!("“{}” expires in {days} days.", e.title)),
+                ..0 => (color::danger(), format!("“{}” expired on {}.", e.title, e.expires)),
+                0 => (color::danger(), format!("“{}” expires today.", e.title)),
+                _ => (color::warning(), format!("“{}” expires in {days} days.", e.title)),
             };
             if !e.person.is_empty() {
                 text += &format!(" Owner: {}", e.person);
@@ -273,7 +271,11 @@ impl Session {
 
 /// Says whose record it is, standing out if nobody has been named.
 pub fn owner_text(e: &Entry) -> (String, egui::Color32) {
-    if e.person.is_empty() { ("No owner set".into(), AMBER) } else { (format!("Owner: {}", e.person), TEXT) }
+    if e.person.is_empty() {
+        ("No owner set".into(), color::warning())
+    } else {
+        (format!("Owner: {}", e.person), color::text())
+    }
 }
 
 /// A clickable summary of a record.
@@ -282,8 +284,12 @@ pub fn entry_row(ui: &mut Ui, e: &Entry) -> egui::Response {
 }
 
 pub fn entry_row_selected(ui: &mut Ui, e: &Entry, selected: bool) -> egui::Response {
-    let line = if selected { AMBER } else { LINE };
-    let frame = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, line)).corner_radius(6).inner_margin(10);
+    let fill = if selected { color::accent_soft() } else { color::canvas() };
+    let frame = Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, color::hairline()))
+        .corner_radius(ck_ui::radius::CONTROL)
+        .inner_margin(Margin { left: 14, right: 12, top: 10, bottom: 10 });
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -295,13 +301,16 @@ pub fn entry_row_selected(ui: &mut Ui, e: &Entry, selected: bool) -> egui::Respo
         }
         let (owner, color) = owner_text(e);
         ui.add(Label::new(RichText::new(owner).small().color(color)).truncate().selectable(false));
-        ui.add(Label::new(RichText::new(detail).small().color(MUTED)).truncate().selectable(false));
+        ui.add(Label::new(RichText::new(detail).small().color(color::muted())).truncate().selectable(false));
     });
     let r = shown.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let name = format!("Open {}", e.title);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    if r.hovered() || r.has_focus() {
-        ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.0, AMBER), egui::StrokeKind::Inside);
+    if selected {
+        ck_ui::selected_row(ui, r.rect);
+    } else if r.hovered() {
+        let radius = ck_ui::radius::CONTROL;
+        ui.painter().rect_stroke(r.rect, radius, Stroke::new(1.0, color::strong()), egui::StrokeKind::Inside);
     }
     r
 }

@@ -27,7 +27,7 @@ The programs aren't signed, so your system may warn about them.
 |---|---|
 | ![Unlocking with a passphrase and key card](docs/screenshots/unlock.png)<br>Unlocking takes a passphrase and a second factor | ![A bank record, showing its owner](docs/screenshots/record.png)<br>Every record shows its owner |
 | ![Editing a record](docs/screenshots/editor.png)<br>Each category suggests what to write down | ![A Wikipedia article](docs/screenshots/wikipedia.png)<br>Wikipedia, without internet |
-| ![The installer, with a drive that is already prepared](docs/screenshots/installer.png)<br>The installer can also update or check a drive | |
+| ![The installer, with a drive that is already prepared](docs/screenshots/installer.png)<br>The installer can also update or check a drive | ![The records screen in dark mode](docs/screenshots/dark.png)<br>Dark mode follows your system setting |
 
 The names and numbers are made up. The Wikipedia text shown is from
 [Ray Charles](https://en.wikipedia.org/wiki/Ray_Charles), available under
