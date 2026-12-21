@@ -1,0 +1,71 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Software graphics driver
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo test --locked -p ck-core -p continuumkey-setup -p continuumkey -- --test-threads=1
+
+  part:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: macos, os: macos-latest, target: aarch64-apple-darwin, extra: x86_64-apple-darwin }
+          - { name: linux, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { name: linux-arm, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }} ${{ matrix.extra }}
+      # Links against an old glibc, so the programs also run on older systems.
+      - name: Install zig
+        if: runner.os == 'Linux'
+        run: pipx install cargo-zigbuild && pipx inject cargo-zigbuild ziglang
+      - run: cargo xtask part ${{ matrix.target }}
+      # tar keeps the executable bits that artifact uploads drop.
+      - run: tar -cf part.tar -C dist/parts .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.name }}
+          path: part.tar
+
+  kit:
+    needs: part
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+      - run: |
+          mkdir -p dist/parts
+          for part in parts/*/part.tar; do tar -xf "$part" -C dist/parts; done
+          cargo xtask kit
+          tar -czf ContinuumKey-Setup.tar.gz -C dist ContinuumKey-Setup
+          sha256sum ContinuumKey-Setup.tar.gz | tee ContinuumKey-Setup.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ContinuumKey-Setup
+          path: ContinuumKey-Setup.tar.gz*

@@ -1,0 +1,23 @@
+[package]
+name = "continuumkey-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Prepares a USB drive for ContinuumKey"
+
+[dependencies]
+ck-core.workspace = true
+ck-ui.workspace = true
+eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+plist = { version = "1", default-features = false }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

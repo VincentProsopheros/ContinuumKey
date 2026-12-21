@@ -1,0 +1,29 @@
+CONTINUUMKEY
+============
+
+This drive holds an encrypted vault. It works without internet.
+You need the passphrase, and the key card or authenticator app.
+
+WINDOWS   Double-click ContinuumKey.exe
+
+MAC       Double-click ContinuumKey (the app). If macOS says it can't check
+          the app, open System Settings > Privacy & Security and choose
+          Open Anyway, or hold Control, click the app and choose Open.
+
+LINUX     Double-click ContinuumKey-Linux, or in a terminal in this folder:
+              ./ContinuumKey-Linux
+          On Raspberry Pi and other ARM computers use ContinuumKey-Linux-ARM.
+          If you see "Permission denied", run a copy from your home folder:
+              cp ContinuumKey-Linux ~/ck && chmod +x ~/ck
+              ~/ck --root "$PWD"
+
+IF THE PROGRAM FOR YOUR COMPUTER IS NOT HERE
+          It was not included when this drive was made. Use another computer.
+
+IF NO WINDOW APPEARS
+          Very old computers may not manage the graphics. The "text-mode"
+          folder has a version that runs in a terminal.
+
+DO NOT format this drive if a computer offers to. It is not broken.
+Do not store other files on it.
+Lock the vault and use "Eject" before unplugging.

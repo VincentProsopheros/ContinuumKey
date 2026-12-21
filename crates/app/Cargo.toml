@@ -1,0 +1,27 @@
+[package]
+name = "continuumkey"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Encrypted offline records for emergencies"
+
+[dependencies]
+ck-core.workspace = true
+ck-ui.workspace = true
+eframe.workspace = true
+image.workspace = true
+rfd.workspace = true
+zeroize.workspace = true
+hayro = "0.10"
+qrcode = { version = "0.15", default-features = false }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

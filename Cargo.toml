@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/core", "crates/ui", "crates/app", "crates/cli", "crates/installer"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+ck-core = { path = "crates/core" }
+ck-ui = { path = "crates/ui" }
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+zeroize = { version = "1.9", features = ["derive"] }
+rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
+tempfile = "3"
+winresource = "0.1"
+
+# Argon2 and the ciphers are unusably slow without optimisation, so dependencies
+# are optimised even in debug builds.
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.ck-core]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+overflow-checks = true

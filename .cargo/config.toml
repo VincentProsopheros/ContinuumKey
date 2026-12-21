@@ -1,0 +1,12 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    # Link the C runtime statically, so the programs run on Windows machines that
+    # don't have the Visual C++ redistributable installed.
+    "-C", "target-feature=+crt-static",
+    # When started from a removable drive, load the whole program into memory first.
+    # Otherwise unplugging the drive crashes it before it can lock the vault.
+    "-C", "link-arg=/SWAPRUN:CD",
+]

@@ -1,0 +1,17 @@
+[package]
+name = "continuumkey-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Text-mode reader for a ContinuumKey drive"
+
+[dependencies]
+ck-core.workspace = true
+rpassword = "7"
+zeroize.workspace = true
+
+
+[dev-dependencies]
+tempfile.workspace = true
