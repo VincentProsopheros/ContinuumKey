@@ -4,7 +4,7 @@ use ck_core::date;
 use ck_core::drive::Drive;
 use ck_core::model::{Category, ESSENTIALS, Entry};
 use ck_core::vault::Vault;
-use ck_ui::{AMBER, GREEN, LINE, MUTED, PANEL, RED, card, confirm, error, muted, note, right, subtitle, title};
+use ck_ui::{AMBER, GREEN, LINE, MUTED, PANEL, RED, TEXT, card, confirm, error, muted, note, right, subtitle, title};
 use eframe::egui::{
     self, Button, CentralPanel, Frame, Label, Margin, Panel, RichText, ScrollArea, Sense, Stroke, TextEdit,
     TextureHandle, Ui, vec2,
@@ -253,11 +253,14 @@ impl Session {
             .collect();
         due.sort_by_key(|(days, _)| *days);
         for (days, e) in due {
-            let (color, text) = match days {
+            let (color, mut text) = match days {
                 ..0 => (RED, format!("“{}” expired on {}.", e.title, e.expires)),
                 0 => (RED, format!("“{}” expires today.", e.title)),
                 _ => (AMBER, format!("“{}” expires in {days} days.", e.title)),
             };
+            if !e.person.is_empty() {
+                text += &format!(" Owner: {}", e.person);
+            }
             ui.horizontal(|ui| {
                 note(ui, color, &text);
                 if ui.button("Open").clicked() {
@@ -266,6 +269,11 @@ impl Session {
             });
         }
     }
+}
+
+/// Says whose record it is, standing out if nobody has been named.
+pub fn owner_text(e: &Entry) -> (String, egui::Color32) {
+    if e.person.is_empty() { ("No owner set".into(), AMBER) } else { (format!("Owner: {}", e.person), TEXT) }
 }
 
 /// A clickable summary of a record.
@@ -282,12 +290,11 @@ pub fn entry_row_selected(ui: &mut Ui, e: &Entry, selected: bool) -> egui::Respo
         let name = if e.title.is_empty() { "Untitled" } else { &e.title };
         ui.add(Label::new(RichText::new(name).family(ck_ui::bold())).truncate().selectable(false));
         let mut detail = e.category.name().to_owned();
-        if !e.person.is_empty() {
-            detail = format!("{}  ·  {detail}", e.person);
-        }
         if !e.attachments.is_empty() {
             detail += &format!("  ·  {} file{}", e.attachments.len(), if e.attachments.len() == 1 { "" } else { "s" });
         }
+        let (owner, color) = owner_text(e);
+        ui.add(Label::new(RichText::new(owner).small().color(color)).truncate().selectable(false));
         ui.add(Label::new(RichText::new(detail).small().color(MUTED)).truncate().selectable(false));
     });
     let r = shown.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

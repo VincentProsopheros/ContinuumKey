@@ -56,8 +56,9 @@ fn run() -> Result<(), String> {
             "" => {}
             "list" | "find" => {
                 for (i, e) in entries.iter().enumerate().filter(|(_, e)| e.matches(rest)) {
-                    let person = if e.person.is_empty() { String::new() } else { format!(" ({})", clean(&e.person)) };
-                    println!("{:4}  {:22} {}{person}", i + 1, e.category.name(), clean(&e.title));
+                    let owner =
+                        if e.person.is_empty() { String::new() } else { format!("  [owner: {}]", clean(&e.person)) };
+                    println!("{:4}  {:22} {}{owner}", i + 1, e.category.name(), clean(&e.title));
                 }
             }
             "show" => match pick(rest.trim()) {
@@ -117,7 +118,8 @@ fn clean(text: &str) -> String {
 
 fn show(e: &Entry) {
     println!("\n{}\n{}", clean(&e.title), "=".repeat(e.title.chars().count().min(70)));
-    println!("{}  {}", e.category.name(), clean(&e.person));
+    println!("{}", e.category.name());
+    println!("  Owner: {}", if e.person.is_empty() { "(not set)".into() } else { clean(&e.person) });
     for f in e.fields.iter().filter(|f| !f.value.is_empty()) {
         println!("  {}: {}", clean(&f.label), clean(&f.value));
     }

@@ -13,7 +13,11 @@ pub mod vault;
 pub mod zim;
 
 pub const APP_NAME: &str = "ContinuumKey";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Release builds are given the number of the release; others use the one in Cargo.toml.
+pub const VERSION: &str = match option_env!("CK_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 

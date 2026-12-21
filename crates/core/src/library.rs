@@ -16,8 +16,6 @@ use crate::zim::Zim;
 use crate::{Progress, human_size};
 
 const CATALOGUE: &str = "https://library.kiwix.org/catalog/v2/entries?category=wikipedia&count=-1&lang=";
-/// Identifies the type of program, not the user.
-const USER_AGENT: &str = concat!("ContinuumKey/", env!("CARGO_PKG_VERSION"));
 /// Each request fetches at most this much, so that a stalled connection is noticed.
 const SEGMENT: u64 = 256 << 20;
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -86,7 +84,8 @@ impl Offer {
 
 fn agent(timeout: Duration, https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent(USER_AGENT)
+        // Identifies the type of program, not the user.
+        .user_agent(format!("{}/{}", crate::APP_NAME, crate::VERSION))
         .https_only(https_only)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))

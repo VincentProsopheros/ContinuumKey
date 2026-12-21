@@ -12,9 +12,8 @@ This builds the programs for the computer you're on and assembles
 ## All platforms
 
 A drive only works on the systems whose programs were in the kit when it was prepared, and the
-installer warns when one is missing. The workflow in `.github/workflows/build.yml` builds Windows,
-macOS (Intel and Apple Silicon) and Linux (x86-64 and ARM), runs the tests and produces one complete
-kit. By hand, run `cargo xtask part` on each system, collect the `dist/parts/*` folders on one of
+installer warns when one is missing. The workflow in `.github/workflows/build.yml` produces a
+complete kit; see [Releases](#releases). By hand, run `cargo xtask part` on each system, collect the `dist/parts/*` folders on one of
 them, and run `cargo xtask kit` there.
 
 Linux programs can be built from any system with
@@ -27,6 +26,18 @@ cargo xtask kit
 ```
 
 macOS programs must be built on a Mac, because Apple's SDK is required.
+
+## Releases
+
+Every push to `main` runs the tests, builds Windows, macOS (Intel and Apple Silicon) and Linux
+(x86-64 and ARM), and, if all of that succeeds, tags the commit and publishes the installer as a
+GitHub release. Pushes to other branches and pull requests are built but not published.
+
+- The first release of a series uses the version in `Cargo.toml`. After that the last number goes up
+  by one each time: 1.0.0, 1.0.1, 1.0.2. For a new series, change the version in `Cargo.toml` to, say,
+  1.1.0 and run `cargo check` so that `Cargo.lock` follows.
+- The programs show the number of their release. It is passed to the build as `CK_VERSION`.
+- To push without making a release, put `[skip ci]` in the commit message.
 
 ## Signing
 
@@ -47,7 +58,7 @@ drivers, hence `--test-threads=1`.
 | Variable | Effect |
 |---|---|
 | `CK_TEST_ZIM` | Path of a Wikipedia archive for the reader tests. Use a `wikipedia_en_ray-charles_maxi_*.zim` (3 to 30 MB) from <https://download.kiwix.org/zim/wikipedia/>. Without it those tests skip themselves. |
-| `CK_SHOTS` | Folder for screenshots of every screen |
+| `CK_SHOTS` | Folder for screenshots of every screen, such as those in `docs/screenshots`. The installer's may show paths from your computer. |
 | `CK_RENDERER=glow` | Makes the app try OpenGL first |
 
 `cargo test -p ck-core --test archive -- --ignored` also tests a real download.

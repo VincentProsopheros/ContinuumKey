@@ -53,9 +53,9 @@ pub fn printable_html(entries: &[&Entry], include_hidden: bool, now: i64) -> Zer
         element("h2", category.name(), &mut h);
         for e in entries {
             h.push_str("<section>");
-            let person = if e.person.is_empty() { String::new() } else { format!(" ({})", e.person) };
-            element("h3", &format!("{}{person}", e.title), &mut h);
+            element("h3", &e.title, &mut h);
             h.push_str("<table>");
+            row("Owner", if e.person.is_empty() { "(not set)" } else { &e.person }, &mut h);
             for f in e.fields.iter().filter(|f| !f.value.is_empty()) {
                 let withheld = f.hidden && !include_hidden;
                 row(&f.label, if withheld { "(left out: see the drive)" } else { &f.value }, &mut h);

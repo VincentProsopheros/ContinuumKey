@@ -13,7 +13,7 @@ use eframe::egui::{self, Panel, ProgressBar, RichText, ScrollArea, TextEdit, Ui}
 
 use crate::check_not_on_drive;
 use crate::clip::Clip;
-use crate::session::entry_row_selected;
+use crate::session::{entry_row_selected, owner_text};
 use crate::viewer::Viewer;
 
 /// Something another screen asks this one to do.
@@ -35,6 +35,8 @@ struct Editor {
 #[derive(Default)]
 pub struct Records {
     selected: Option<String>,
+    /// Show only this person's records; an empty name means those without an owner.
+    owner: Option<String>,
     editor: Option<Editor>,
     revealed: HashSet<usize>,
     viewer: Option<Viewer>,
@@ -57,10 +59,15 @@ impl Records {
     /// Forgets the current selection and any edits.
     pub fn discard(&mut self, vault: &Vault) {
         let had_editor = self.editor.is_some();
-        *self = Self::default();
+        self.reset();
         if had_editor {
             vault.remove_orphans();
         }
+    }
+
+    /// Clears everything but the owner filter, which stays while moving around.
+    fn reset(&mut self) {
+        *self = Self { owner: self.owner.take(), ..Self::default() };
     }
 
     pub fn save_draft(&mut self, vault: &mut Vault) {
@@ -81,13 +88,25 @@ impl Records {
     pub fn perform(&mut self, action: Action, vault: &Vault) {
         match action {
             Action::None => {}
-            Action::Open(id) => self.select(id),
-            Action::New(category) => self.edit(Entry::new(category), true, vault),
+            Action::Open(id) => {
+                // The record asked for must not be hidden by the filter.
+                self.owner = None;
+                self.select(id);
+            }
+            Action::New(category) => self.new_entry(category, vault),
         }
     }
 
     fn select(&mut self, id: String) {
-        *self = Self { selected: Some(id), ..Self::default() };
+        self.reset();
+        self.selected = Some(id);
+    }
+
+    /// While looking at one person's records, new ones are most likely theirs too.
+    fn new_entry(&mut self, category: Category, vault: &Vault) {
+        let mut entry = Entry::new(category);
+        entry.person = self.owner.clone().unwrap_or_default();
+        self.edit(entry, true, vault);
     }
 
     fn edit(&mut self, entry: Entry, is_new: bool, vault: &Vault) {
@@ -167,21 +186,25 @@ impl Records {
                 }
             }
             if let Some(c) = new {
-                self.edit(Entry::new(c), true, vault);
+                self.new_entry(c, vault);
             }
         }
+        self.owner_filter(ui, vault);
         let mut entries: Vec<&Entry> = vault
             .index()
             .entries
             .iter()
             .filter(|e| category.is_none_or(|c| e.category == c) && e.matches(search))
+            .filter(|e| self.owner.as_ref().is_none_or(|o| e.is_owned_by(o)))
             .collect();
         entries.sort_by_cached_key(|e| (!e.pinned, e.title.to_lowercase()));
         if entries.is_empty() {
             ui.add_space(8.0);
             muted(
                 ui,
-                if search.is_empty() {
+                if self.owner.is_some() {
+                    "Nothing matches for this owner."
+                } else if search.is_empty() {
                     category.map_or("Nothing here yet.", Category::hint)
                 } else {
                     "Nothing matches."
@@ -201,14 +224,37 @@ impl Records {
         }
     }
 
+    fn owner_filter(&mut self, ui: &mut Ui, vault: &Vault) {
+        let owners = vault.index().owners();
+        // The last record of the chosen owner may have been changed or deleted.
+        self.owner.take_if(|o| !o.is_empty() && !owners.iter().any(|p| p.to_lowercase() == o.to_lowercase()));
+        if owners.is_empty() {
+            return;
+        }
+        let name = |o: &Option<String>| match o.as_deref() {
+            None => "Everyone".to_owned(),
+            Some("") => "No owner set".to_owned(),
+            Some(o) => o.to_owned(),
+        };
+        ui.horizontal(|ui| {
+            ui.label("Owner");
+            let shown = name(&self.owner);
+            egui::ComboBox::from_id_salt("owner-filter").width(190.0).selected_text(shown).show_ui(ui, |ui| {
+                let choices = [None, Some(String::new())].into_iter().chain(owners.into_iter().map(Some));
+                for choice in choices {
+                    let label = name(&choice);
+                    ui.selectable_value(&mut self.owner, choice, label);
+                }
+            });
+        });
+    }
+
     fn detail(&mut self, ui: &mut Ui, vault: &mut Vault, drive: &Drive, clip: &mut Clip) {
         let Some(e) = self.selected.as_ref().and_then(|id| vault.entry(id)).cloned() else { return };
         title(ui, &e.title);
-        let mut line = e.category.name().to_owned();
-        if !e.person.is_empty() {
-            line = format!("{}  ·  {line}", e.person);
-        }
-        muted(ui, format!("{line}  ·  updated {}", date::format_date(e.updated)));
+        let (owner, color) = owner_text(&e);
+        ui.label(RichText::new(owner).size(17.0).family(ck_ui::bold()).color(color));
+        muted(ui, format!("{}  ·  updated {}", e.category.name(), date::format_date(e.updated)));
         if !vault.read_only() {
             ui.horizontal(|ui| {
                 if ui.button("Edit").clicked() {
@@ -302,7 +348,7 @@ impl Records {
                 self.confirm_delete = false;
                 if yes {
                     match vault.delete_entry(&e.id) {
-                        Ok(()) => *self = Self::default(),
+                        Ok(()) => self.reset(),
                         Err(err) => self.error = err.to_string(),
                     }
                 }
@@ -362,6 +408,7 @@ impl Records {
 
         if save {
             editor.entry.title = editor.entry.title.trim().into();
+            editor.entry.person = editor.entry.person.trim().into();
             let id = editor.entry.id.clone();
             match vault.put_entry(editor.entry.clone()) {
                 Ok(()) => self.select(id),
@@ -433,8 +480,23 @@ impl Editor {
                 ui.add(TextEdit::singleline(&mut e.title).desired_width(320.0)).labelled_by(label.id);
             });
             ui.vertical(|ui| {
-                let label = ui.label("Person (optional)");
-                ui.add(TextEdit::singleline(&mut e.person).desired_width(180.0)).labelled_by(label.id);
+                let label = ui.label("Owner");
+                ui.horizontal(|ui| {
+                    let edit = TextEdit::singleline(&mut e.person).hint_text("Whose is this?").desired_width(180.0);
+                    ui.add(edit).labelled_by(label.id);
+                    // Picking keeps names spelled the same everywhere.
+                    let owners = vault.index().owners();
+                    if !owners.is_empty() {
+                        ui.menu_button("Pick…", |ui| {
+                            for owner in owners {
+                                if ui.button(&owner).clicked() {
+                                    e.person = owner;
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
             });
         });
         ui.horizontal(|ui| {

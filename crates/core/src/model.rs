@@ -187,7 +187,8 @@ pub struct Entry {
     #[zeroize(skip)]
     pub category: Category,
     pub title: String,
-    /// Whose record this is, for households with several people.
+    /// The owner: whose record this is. Empty if nobody has been named. (Vaults store it
+    /// as "person", so the name stays.)
     #[serde(default)]
     pub person: String,
     pub fields: Vec<Field>,
@@ -222,6 +223,10 @@ impl Entry {
             pinned: category == Category::Plan,
             updated: date::unix_now(),
         }
+    }
+
+    pub fn is_owned_by(&self, owner: &str) -> bool {
+        self.person.trim().to_lowercase() == owner.trim().to_lowercase()
     }
 
     /// Case-insensitive match of every word in `query`. Hidden values aren't searched,
@@ -276,6 +281,17 @@ pub struct Index {
     pub card_secret: String,
     #[serde(default)]
     pub totp_secret: Option<String>,
+}
+
+impl Index {
+    /// Everyone named as an owner, alphabetically, each once whatever the capitalisation.
+    pub fn owners(&self) -> Vec<String> {
+        let mut all: Vec<String> =
+            self.entries.iter().map(|e| e.person.trim().to_owned()).filter(|p| !p.is_empty()).collect();
+        all.sort_by_cached_key(|p| p.to_lowercase());
+        all.dedup_by_key(|p| p.to_lowercase());
+        all
+    }
 }
 
 /// Things most households will need, and the category that covers them.
