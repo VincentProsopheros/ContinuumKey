@@ -286,7 +286,8 @@ fn records() {
     ui.0.input_mut().dropped_files.push(Arc::new(Dropped(pdf.path().into())));
     ui.settle();
     ui.wait("Remove");
-    ui.wait(".pdf");
+    // Its size appears once it is encrypted and stored; until then "Save" is disabled.
+    ui.wait(" bytes");
     ui.shot("editor");
     ui.click("Home");
     ui.wait("Discard changes?");

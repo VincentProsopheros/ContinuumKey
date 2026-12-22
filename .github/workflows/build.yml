@@ -4,10 +4,11 @@ name: Build
 # Dependabot proposes updates.
 #
 # Every push to main is tested, built for all systems, tagged and published as a release.
-# Pushes to other branches and pull requests are built the same way, but not published.
+# Pull requests are built the same way, but not published. Other branches are built once they
+# have a pull request, or by hand, so that nothing is built twice.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -68,6 +69,8 @@ jobs:
   # Same tests on macOS. Nothing waits for this job: if it fails, or never gets a machine,
   # the release still goes out. Its result shows on the run page.
   test-macos:
+    # A missing Mac must not mark the whole run as failed.
+    continue-on-error: true
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -124,6 +127,7 @@ jobs:
   # Optional, like the macOS tests: if GitHub has no Mac to spare, or this fails, the
   # release goes out for Windows and Linux only, and says so.
   part-macos:
+    continue-on-error: true
     needs: [version, test]
     runs-on: macos-latest
     timeout-minutes: 90

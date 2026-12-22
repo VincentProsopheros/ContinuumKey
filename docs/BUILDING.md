@@ -30,7 +30,9 @@ macOS programs must be built on a Mac, because Apple's SDK is required.
 ## Releases
 
 Every push to `main` runs the tests, builds Windows, macOS (Intel and Apple Silicon) and Linux
-(x86-64 and ARM), then tags the commit and publishes the installer as a GitHub release. Pushes to other branches and pull requests are built but not published.
+(x86-64 and ARM), then tags the commit and publishes the installer as a GitHub release. Pull requests are
+built but not published. Other branches are not built until they have a pull request, unless you start
+the *Build* workflow by hand.
 
 Windows and Linux must pass their tests and build. macOS is optional, because GitHub sometimes has
 no Mac machines to spare: if its tests or build fail or never start, the release still goes out. A release
