@@ -782,7 +782,7 @@ dependencies = [
  "hmac",
  "libc",
  "lzma-rs",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "quick-xml 0.43.0",
  "region",
  "rust-stemmers",
