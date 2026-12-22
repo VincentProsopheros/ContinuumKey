@@ -37,14 +37,24 @@ pub struct Session {
     upkeep: Upkeep,
     settings: SettingsPage,
     error: String,
+    /// The user asked to lock; it happens once files being added are in.
+    pub locking: bool,
 }
 
 /// Expiry within this many days is worth mentioning.
 const SOON: i64 = 60;
 const BACKUP_DAYS: i64 = 90;
+const PRACTICE_DAYS: i64 = 180;
+/// Copying a new key card onto paper takes a while without touching the computer.
+const WIZARD_MINUTES: u32 = 15;
 
 impl Session {
-    pub fn new(vault: Vault) -> Self {
+    pub fn new(mut vault: Vault, used_card: bool) -> Self {
+        let now = date::unix_now();
+        // Once a day is precise enough, and spares the drive.
+        if used_card && !vault.read_only() && now - vault.index().settings.last_card_use > 86_400 {
+            let _ = vault.update(|i| i.settings.last_card_use = now);
+        }
         Self {
             vault,
             view: View::Home,
@@ -54,12 +64,45 @@ impl Session {
             upkeep: Upkeep::default(),
             settings: SettingsPage::default(),
             error: String::new(),
+            locking: false,
         }
+    }
+
+    /// Collects the results of background work, whichever page is open.
+    pub fn poll(&mut self) {
+        self.records.poll();
+        self.upkeep.poll(&mut self.vault);
+        self.settings.poll(&mut self.vault);
     }
 
     /// True while something is running that locking would interrupt.
     pub fn busy(&self) -> bool {
         self.upkeep.busy() || self.records.busy() || self.settings.busy()
+    }
+
+    pub fn auto_lock_minutes(&self) -> u32 {
+        let limit = self.vault.index().settings.auto_lock_minutes;
+        if limit > 0 && self.settings.in_wizard() { limit.max(WIZARD_MINUTES) } else { limit }
+    }
+
+    pub fn adding_files(&self) -> usize {
+        self.records.adding()
+    }
+
+    pub fn ready_to_lock(&self) -> bool {
+        self.locking && self.records.adding() == 0
+    }
+
+    /// Shown in place of everything else while waiting to lock.
+    pub fn show_locking(&mut self, ui: &mut Ui) -> Next {
+        title(ui, "Locking");
+        ui.label("Files are still being added to your record. The vault locks as soon as they are in.");
+        ck_ui::progress(ui, self.records.adding_fraction());
+        if ui.button("Lock now, without these files").clicked() {
+            self.records.stop_adding();
+            return Next::Lock("Locked. The files that were being added weren't saved.".into());
+        }
+        Next::Stay
     }
 
     /// Keeps half-finished edits when the vault locks by itself.
@@ -119,6 +162,7 @@ impl Session {
                 let to = self.leaving.take();
                 if discard && let Some(to) = to {
                     self.records.discard(&self.vault);
+                    self.settings.leave();
                     self.view = to;
                 }
             }
@@ -132,6 +176,7 @@ impl Session {
             self.leaving = Some(view);
         } else {
             self.records.discard(&self.vault);
+            self.settings.leave();
             self.view = view;
         }
     }
@@ -162,8 +207,8 @@ impl Session {
                 self.nav_item(ui, View::Category(c), c.name(), Some(count));
             }
             ui.separator();
-            let busy = encyclopedia.downloading().map(|f| format!("Wikipedia ({:.0}%)", f * 100.0));
-            self.nav_item(ui, View::Encyclopedia, busy.as_deref().unwrap_or("Wikipedia"), None);
+            let busy = encyclopedia.downloading().map(|f| format!("Library ({:.0}%)", f * 100.0));
+            self.nav_item(ui, View::Encyclopedia, busy.as_deref().unwrap_or("Library"), None);
             self.nav_item(ui, View::Upkeep, "Backup & checks", None);
             self.nav_item(ui, View::Settings, "Settings", None);
         });
@@ -239,6 +284,16 @@ impl Session {
             ui.horizontal(|ui| {
                 note(ui, color::warning(), &text);
                 if ui.button("Back up").clicked() {
+                    *action = Some((View::Upkeep, Action::None));
+                }
+            });
+        }
+        // Records first: there is no point in practising with an empty vault.
+        let idle = (now - index.settings.last_card_use) / 86_400;
+        if !index.entries.is_empty() && idle > PRACTICE_DAYS && !self.vault.read_only() {
+            ui.horizontal(|ui| {
+                note(ui, color::warning(), "You haven't used your key card in a long time. Make sure you still can.");
+                if ui.button("Practise").clicked() {
                     *action = Some((View::Upkeep, Action::None));
                 }
             });

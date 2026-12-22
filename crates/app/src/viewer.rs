@@ -55,6 +55,13 @@ impl Viewer {
         Self { name, content: Content::Loading(Some(task)), zoom: 1.0 }
     }
 
+    /// Shows something that isn't secret, such as a guide from the library.
+    pub fn from_bytes(ctx: &egui::Context, name: String, data: Vec<u8>) -> Self {
+        let file = name.clone();
+        let task = Task::spawn(ctx, move |_: &Progress| load(Zeroizing::new(data), &file));
+        Self { name, content: Content::Loading(Some(task)), zoom: 1.0 }
+    }
+
     fn update(&mut self, ctx: &egui::Context) {
         let texture = |image| ctx.load_texture("attachment", image, TextureOptions::LINEAR);
         match &mut self.content {
@@ -119,7 +126,7 @@ impl Viewer {
         match &mut self.content {
             Content::Loading(task) => {
                 muted(ui, "Decrypting…");
-                ui.add(ck_ui::progress(task.as_ref().map_or(1.0, |t| t.progress.fraction())));
+                ck_ui::progress(ui, task.as_ref().map_or(1.0, |t| t.progress.fraction()));
             }
             Content::Failed(e) => error(ui, e),
             Content::Text(text) => {
@@ -150,6 +157,9 @@ fn load(data: Zeroizing<Vec<u8>>, name: &str) -> Result<Loaded, String> {
         let (first, pages) = render_page(&data, 0)?;
         return Ok(Loaded::Pdf { data, pages, first });
     }
+    if is_heic(&data) {
+        return decode_heic(&data, MAX_SIDE).map(Loaded::Picture);
+    }
     if image::guess_format(&data).is_ok() {
         return decode_picture(&data, MAX_SIDE).map(Loaded::Picture);
     }
@@ -163,6 +173,24 @@ fn load(data: Zeroizing<Vec<u8>>, name: &str) -> Result<Loaded, String> {
     Err(format!(
         "{kind} can't be shown here. Go back and choose “Save a copy” to open it in another program. For documents that must be readable anywhere, add a PDF or JPEG version."
     ))
+}
+
+/// Photos from iPhones and some other phones.
+fn is_heic(data: &[u8]) -> bool {
+    const BRANDS: [&[u8]; 6] = [b"heic", b"heix", b"heim", b"heis", b"mif1", b"msf1"];
+    data.get(4..8) == Some(b"ftyp") && data.get(8..12).is_some_and(|brand| BRANDS.contains(&brand))
+}
+
+fn decode_heic(data: &[u8], max_side: u32) -> Result<ColorImage, String> {
+    let picture = heif_oxide::decode_bytes(data).map_err(|e| format!("This photo can't be read: {e}"))?;
+    // Already the right way up.
+    let pixels = image::RgbaImage::from_raw(picture.width, picture.height, picture.to_rgba8());
+    let mut picture = DynamicImage::from(pixels.ok_or("This photo is damaged.")?);
+    if picture.width() > max_side || picture.height() > max_side {
+        picture = picture.resize(max_side, max_side, image::imageops::FilterType::Triangle);
+    }
+    let rgba = picture.into_rgba8();
+    Ok(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
 }
 
 pub fn decode_picture(data: &[u8], max_side: u32) -> Result<ColorImage, String> {

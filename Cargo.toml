@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-default-members = ["crates/core", "crates/ui", "crates/app", "crates/cli", "crates/installer"]
+default-members = ["crates/core", "crates/ui", "crates/hardware", "crates/app", "crates/cli", "crates/installer"]
 
 [workspace.package]
 version = "1.0.0"
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 ck-core = { path = "crates/core" }
 ck-ui = { path = "crates/ui" }
+ck-hardware = { path = "crates/hardware" }
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
 serde = { version = "1", features = ["derive"] }

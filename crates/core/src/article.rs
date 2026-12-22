@@ -89,6 +89,32 @@ pub fn parse(html: &str) -> Vec<Block> {
     b.blocks
 }
 
+/// The words of an article, a line per block.
+pub fn plain_text(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        match block {
+            Block::Heading { text, .. } | Block::Preformatted(text) => out.push_str(text),
+            Block::Paragraph { spans, marker, .. } => {
+                if !marker.is_empty() {
+                    out.push_str(marker);
+                    out.push(' ');
+                }
+                spans.iter().for_each(|s| out.push_str(&s.text));
+            }
+            Block::Image { caption, .. } => out.push_str(caption),
+            Block::Table(rows) => {
+                for cell in rows.iter().flatten().filter(|c| !c.spans.is_empty()) {
+                    cell.spans.iter().for_each(|s| out.push_str(&s.text));
+                    out.push('\t');
+                }
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[derive(Default)]
 struct Builder {
     blocks: Vec<Block>,

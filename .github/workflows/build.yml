@@ -1,5 +1,8 @@
 name: Build
 
+# Actions are pinned to exact commits, because a tag can be moved to other code later.
+# Dependabot proposes updates.
+#
 # Every push to main is tested, built for all systems, tagged and published as a release.
 # Pushes to other branches and pull requests are built the same way, but not published.
 on:
@@ -24,7 +27,7 @@ jobs:
     outputs:
       version: ${{ steps.next.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: next
         run: |
           base=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
@@ -43,13 +46,16 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test
       - name: Software graphics driver
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Test
         shell: bash
-        run: cargo test --locked -p ck-core -p continuumkey-setup -p continuumkey -- --test-threads=1 2>&1 | tee test.log
+        run: cargo test --locked -p ck-core -p ck-hardware -p continuumkey-setup -p continuumkey-text -p continuumkey -- --test-threads=1 2>&1 | tee test.log
       # Puts the reason on the run's summary page, so it can be read without the full log.
       - name: Explain failure
         if: failure()
@@ -65,10 +71,13 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test
       - name: Test
         shell: bash
-        run: cargo test --locked -p ck-core -p continuumkey-setup -p continuumkey -- --test-threads=1 2>&1 | tee test.log
+        run: cargo test --locked -p ck-core -p ck-hardware -p continuumkey-setup -p continuumkey-text -p continuumkey -- --test-threads=1 2>&1 | tee test.log
       # Puts the reason on the run's summary page, so it can be read without the full log.
       - name: Explain failure
         if: failure()
@@ -91,7 +100,10 @@ jobs:
     env:
       CK_VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.name }}
       - run: rustup target add ${{ matrix.target }}
       # Links against an old glibc, so the programs also run on older systems.
       - name: Install zig
@@ -103,7 +115,7 @@ jobs:
       - run: cargo xtask part ${{ matrix.target }}
       # tar keeps the executable bits that artifact uploads drop.
       - run: tar -cf part.tar -C dist/parts .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-${{ matrix.name }}
           path: part.tar
@@ -119,11 +131,14 @@ jobs:
       CK_VERSION: ${{ needs.version.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: cargo xtask part aarch64-apple-darwin
       - run: tar -cf part.tar -C dist/parts .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-macos
           path: part.tar
@@ -140,8 +155,8 @@ jobs:
     outputs:
       mac: ${{ steps.kit.outputs.mac }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: part-*
           path: parts
@@ -164,7 +179,7 @@ jobs:
           name="ContinuumKey-Setup-v$CK_VERSION.zip"
           (cd dist && zip -qr "../$name" ContinuumKey-Setup)
           sha256sum "$name" | tee "$name.sha256"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
           path: ContinuumKey-Setup-v*
@@ -178,15 +193,22 @@ jobs:
     # The only job allowed to change anything in the repository.
     permissions:
       contents: write
+      # For the proof of origin.
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
       MAC: ${{ needs.kit.outputs.mac }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: installer
+      # Signed by GitHub: this exact file was built by this workflow, from this commit.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ContinuumKey-Setup-v*.zip
       - name: Tag and publish
         run: |
           sha256sum -c ContinuumKey-Setup-v*.sha256
@@ -204,7 +226,7 @@ jobs:
 
           The installer erases the USB drive you choose. To update an existing ContinuumKey drive, choose it and then **Update**: your records are kept.
 
-          The programs are not signed, so your system may warn about them. The \`.sha256\` file lets you check the download.
+          The programs are not signed, so your system may warn about them. To make sure that a download really comes from here, run \`gh attestation verify ContinuumKey-Setup-v$VERSION.zip --repo $GH_REPO\` with the [GitHub command line tool](https://cli.github.com). The \`.sha256\` file only shows whether it arrived undamaged.
           EOF
           title="ContinuumKey $VERSION"
           [ "$MAC" = yes ] || title="$title (Windows and Linux only)"

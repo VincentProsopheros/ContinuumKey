@@ -1,0 +1,35 @@
+[package]
+name = "ck-hardware"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(not(windows))'.dependencies]
+aes = "0.9"
+ciborium = "0.2"
+hmac = "0.13"
+p256 = { version = "0.14", features = ["ecdh"] }
+sha2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = { version = "2.6", default-features = false }
+
+# The protocol is tested against a pretend key on every system.
+[dev-dependencies]
+aes = "0.9"
+ciborium = "0.2"
+hmac = "0.13"
+p256 = { version = "0.14", features = ["ecdh"] }
+sha2.workspace = true

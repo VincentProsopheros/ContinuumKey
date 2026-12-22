@@ -115,7 +115,7 @@ impl Zim {
         Ok(zim)
     }
 
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+    pub(crate) fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         if offset.checked_add(buf.len() as u64).is_none_or(|end| end > self.file_len) {
             return Err(bad("points outside the file"));
         }
@@ -353,6 +353,26 @@ impl Zim {
             }
         }
         Err(bad("redirects in a circle"))
+    }
+
+    /// Path and media type of the entry at a position; redirects have no type.
+    pub fn entry_at(&self, index: u32) -> Option<(String, String)> {
+        let d = self.dirent(index).ok()?;
+        let mime = match d.target {
+            Target::Blob { mime, .. } => self.mimes.get(mime as usize).cloned().unwrap_or_default(),
+            Target::Redirect(_) => String::new(),
+        };
+        Some((format!("{}/{}", d.namespace as char, d.url), mime))
+    }
+
+    /// Where an uncompressed item sits in the file.
+    pub(crate) fn raw_location(&self, path: &str) -> Option<(u64, u64)> {
+        let (namespace, url) = path.split_once('/')?;
+        let index = self.find(*namespace.as_bytes().first()?, url).ok()??;
+        match self.dirent(index).ok()?.target {
+            Target::Blob { cluster, blob, .. } => self.blob_location(cluster, blob).ok()?,
+            Target::Redirect(_) => None,
+        }
     }
 
     /// Fetches `C/Some_page`, following redirects. `Ok(None)` if there's no such page.

@@ -15,7 +15,7 @@ use crate::files::{self, with_suffix};
 use crate::zim::Zim;
 use crate::{Progress, human_size};
 
-const CATALOGUE: &str = "https://library.kiwix.org/catalog/v2/entries?category=wikipedia&count=-1&lang=";
+const CATALOGUE: &str = "https://library.kiwix.org/catalog/v2/entries?count=-1&lang=";
 /// Each request fetches at most this much, so that a stalled connection is noticed.
 const SEGMENT: u64 = 256 << 20;
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -41,6 +41,44 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ind", "Bahasa Indonesia"),
 ];
 
+/// What there is to read, besides Wikipedia itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Topic {
+    Wikipedia,
+    Medical,
+    Maps,
+    Practical,
+    Repair,
+    Travel,
+}
+
+impl Topic {
+    pub const ALL: [Self; 6] =
+        [Self::Wikipedia, Self::Medical, Self::Maps, Self::Practical, Self::Repair, Self::Travel];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wikipedia => "Wikipedia",
+            Self::Medical => "Medical guides",
+            Self::Maps => "Maps",
+            Self::Practical => "Water, food & shelter",
+            Self::Repair => "Repair guides",
+            Self::Travel => "Travel guides",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Wikipedia => "The encyclopedia, complete or by subject.",
+            Self::Medical => "Illnesses, medicines and first aid. No substitute for a doctor when you can reach one.",
+            Self::Maps => "Streets, paths, hospitals and water by country, from OpenStreetMap.",
+            Self::Practical => "Purifying water, keeping food, knots, and rebuilding after a disaster.",
+            Self::Repair => "Step-by-step repairs for household devices, vehicles and tools.",
+            Self::Travel => "Cities and regions, with phrasebooks for many languages.",
+        }
+    }
+}
+
 /// An archive available for download.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Offer {
@@ -48,6 +86,7 @@ pub struct Offer {
     pub flavour: String,
     pub title: String,
     pub summary: String,
+    pub category: String,
     /// `YYYY-MM-DD`
     pub date: String,
     pub articles: u64,
@@ -62,7 +101,30 @@ impl Offer {
         self.url.rsplit('/').next().unwrap_or_default()
     }
 
+    /// `None` for archives this app can't show well, such as collections of videos.
+    pub fn topic(&self) -> Option<Topic> {
+        let name = self.name.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        Some(match self.category.to_lowercase().as_str() {
+            _ if name.starts_with("maps_") => Topic::Maps,
+            "ted" | "phet" | "psiram" => return None,
+            "wikipedia" if has(&["medicine"]) => Topic::Medical,
+            "wikipedia" => Topic::Wikipedia,
+            "wikivoyage" => Topic::Travel,
+            "ifixit" => Topic::Repair,
+            _ if has(&["medicine", "medicalsciences", "wikem"]) => Topic::Medical,
+            _ if has(&["zimgit", "appropedia", "energypedia", "gardening.stackexchange", "outdoors.stackexchange"]) => {
+                Topic::Practical
+            }
+            _ if has(&["diy.stackexchange", "mechanics.stackexchange"]) => Topic::Repair,
+            _ => return None,
+        })
+    }
+
     pub fn contents(&self) -> &'static str {
+        if self.topic() == Some(Topic::Maps) {
+            return "Map";
+        }
         match self.flavour.as_str() {
             "maxi" => "Full articles with pictures",
             "nopic" => "Full articles, no pictures",
@@ -105,7 +167,7 @@ fn describe(e: ureq::Error) -> String {
     }
 }
 
-/// Lists Wikipedia editions in one language, largest first.
+/// Lists everything on offer in one language, largest first.
 pub fn fetch_offers(language: &str) -> Result<Vec<Offer>, String> {
     let url = format!("{CATALOGUE}{language}");
     let mut response = agent(Duration::from_secs(90), true).get(&url).call().map_err(describe)?;
@@ -143,6 +205,7 @@ fn parse_catalogue(xml: &str) -> Option<Vec<Offer>> {
                         "summary" => offer.summary = text,
                         "name" => offer.name = text,
                         "flavour" => offer.flavour = text,
+                        "category" => offer.category = text,
                         "updated" => offer.date = text.chars().take(10).collect(),
                         "articleCount" => offer.articles = text.trim().parse().unwrap_or(0),
                         _ => {}
@@ -412,6 +475,20 @@ pub fn import(from: &Path, dir: &Path, progress: &Progress) -> Result<PathBuf, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topics() {
+        let topic = |name: &str, category: &str| {
+            Offer { name: name.into(), category: category.into(), ..Default::default() }.topic()
+        };
+        assert_eq!(topic("wikipedia_en_all", "wikipedia"), Some(Topic::Wikipedia));
+        assert_eq!(topic("wikipedia_en_medicine", "wikipedia"), Some(Topic::Medical));
+        assert_eq!(topic("maps_en_malta", ""), Some(Topic::Maps));
+        assert_eq!(topic("zimgit-water_en", "other"), Some(Topic::Practical));
+        assert_eq!(topic("ifixit_en_all", "iFixit"), Some(Topic::Repair));
+        assert_eq!(topic("ted_mul_medicine", "ted"), None);
+        assert_eq!(topic("canadian-prepper_en_food", ""), None);
+    }
 
     #[test]
     fn catalogue() {

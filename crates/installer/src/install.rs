@@ -38,6 +38,21 @@ impl Payload {
         Ok(payload)
     }
 
+    /// Whether this installer brings its own version of a program found on a drive, or
+    /// knows nothing about the system it is for.
+    fn replaces(&self, file: &str) -> bool {
+        const OWNERS: [(&str, &[&str]); 4] = [
+            ("macos", &["ContinuumKey.app/", "text-mode/continuumkey-text-mac"]),
+            ("linux-aarch64", &["ContinuumKey-Linux-ARM", "text-mode/continuumkey-text-linux-arm"]),
+            ("linux-x86_64", &["ContinuumKey-Linux", "text-mode/continuumkey-text-linux"]),
+            ("windows-x86_64", &["ContinuumKey.exe", "text-mode/continuumkey-text.exe"]),
+        ];
+        let owner = OWNERS
+            .iter()
+            .find(|(_, files)| files.iter().any(|f| if f.ends_with('/') { file.starts_with(f) } else { file == *f }));
+        owner.is_none_or(|(platform, _)| self.platforms.iter().any(|p| p == platform))
+    }
+
     pub fn supports(&self, system: &str) -> bool {
         self.platforms.iter().any(|p| p.starts_with(system))
     }
@@ -87,14 +102,26 @@ impl Payload {
             fs::rename(&part, &to).map_err(|e| fail(file, e))?;
             make_executable(&to);
         }
-        // Programs from an older version that no longer exist.
-        for old in previous.iter().flat_map(|p| p.files.keys()) {
-            if !self.files.contains_key(old) && is_inside(Path::new(old)) {
-                let _ = fs::remove_file(root.join(old));
+        // Remove what this version no longer has. But if this installer lacks a whole system
+        // (releases sometimes go out without macOS), keep that system's older program.
+        let mut on_drive = self.files.clone();
+        for (old, hash) in previous.iter().flat_map(|p| &p.files) {
+            if self.files.contains_key(old) || !is_inside(Path::new(old)) {
+                continue;
+            }
+            if self.replaces(old) {
+                let file = root.join(old);
+                let _ = fs::remove_file(&file);
+                // Its folder too, if nothing else is in it.
+                if let Some(folder) = file.parent().filter(|f| *f != root) {
+                    let _ = fs::remove_dir(folder);
+                }
+            } else {
+                on_drive.insert(old.clone(), hash.clone());
             }
         }
         let installed = previous.map_or_else(date::unix_now, |p| p.installed);
-        let info = DriveInfo { format: 1, app_version: self.version.clone(), installed, files: self.files.clone() };
+        let info = DriveInfo { format: 1, app_version: self.version.clone(), installed, files: on_drive };
         drive.write_info(&info).map_err(|e| e.to_string())?;
         hide(&root.join(SYSTEM_DIR));
         hide(&root.join("autorun.inf"));
@@ -176,6 +203,26 @@ mod tests {
         fs::write(usb.join("App.exe"), "evil").unwrap();
         fs::write(usb.join("Extra.EXE"), "evil").unwrap();
         assert_eq!(kit.compare(&usb, &p).unwrap(), ["App.exe", "Extra.EXE"]);
+    }
+
+    /// A release without macOS must not take the Mac program off a drive that has it.
+    #[test]
+    fn updating_keeps_systems_the_installer_lacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two, usb) = (tmp.path().join("1"), tmp.path().join("2"), tmp.path().join("usb"));
+        fs::create_dir(&usb).unwrap();
+        let p = Progress::default();
+        let mac = "ContinuumKey.app/Contents/MacOS/ContinuumKey";
+        let old = [("ContinuumKey.exe", "v1"), (mac, "mac v1"), ("text-mode/continuumkey-text.exe", "t")];
+        kit(&one, "1", &old).install(&usb, &p).unwrap();
+        // Windows only, and without the text-mode program it used to have.
+        kit(&two, "2", &[("ContinuumKey.exe", "v2")]).install(&usb, &p).unwrap();
+        assert_eq!(fs::read_to_string(usb.join(mac)).unwrap(), "mac v1");
+        assert_eq!(fs::read_to_string(usb.join("ContinuumKey.exe")).unwrap(), "v2");
+        assert!(!usb.join("text-mode/continuumkey-text.exe").exists());
+        let drive = Drive::new(&usb);
+        assert!(drive.verify_programs(&p).unwrap().is_empty() && drive.foreign_files().is_empty());
+        assert!(drive.info().unwrap().files.contains_key(mac));
     }
 
     #[test]

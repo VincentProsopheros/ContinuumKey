@@ -260,11 +260,45 @@ pub struct Settings {
     pub last_backup: i64,
     #[serde(default)]
     pub last_verified: i64,
+    /// Where backups were made, newest first.
+    #[serde(default)]
+    pub backups: Vec<BackupRecord>,
+    /// When the key card was last used, to unlock or to practise.
+    #[serde(default)]
+    pub last_card_use: i64,
+    /// Lets screenshots and screen sharing show this window.
+    #[serde(default)]
+    pub allow_capture: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct BackupRecord {
+    pub path: String,
+    pub date: i64,
+    #[serde(default)]
+    pub library: bool,
+}
+
+/// A hardware security key that can open the vault. The secret is what the key answers
+/// for this vault; see `Index::card_secret` for why it is kept.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct HardwareKey {
+    pub name: String,
+    /// Hex, as in the vault header.
+    pub credential: String,
+    pub secret: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_lock_minutes: 5, last_backup: 0, last_verified: 0 }
+        Self {
+            auto_lock_minutes: 5,
+            last_backup: 0,
+            last_verified: 0,
+            backups: Vec::new(),
+            last_card_use: 0,
+            allow_capture: false,
+        }
     }
 }
 
@@ -281,6 +315,8 @@ pub struct Index {
     pub card_secret: String,
     #[serde(default)]
     pub totp_secret: Option<String>,
+    #[serde(default)]
+    pub hardware: Vec<HardwareKey>,
 }
 
 impl Index {

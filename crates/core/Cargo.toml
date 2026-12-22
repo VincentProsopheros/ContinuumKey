@@ -24,7 +24,15 @@ lzma-rs = "0.3"
 scraper = { version = "0.29", default-features = false }
 quick-xml = "0.43"
 fs4 = "0.13"
+region = "3"
+rust-stemmers = "1.2"
+miniz_oxide = "0.8"
+csv = "1.4"
+earcut = "0.4"
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

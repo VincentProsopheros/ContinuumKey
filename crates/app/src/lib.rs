@@ -3,6 +3,7 @@
 mod clip;
 mod credentials;
 mod encyclopedia;
+mod mapview;
 mod reader;
 mod records;
 mod session;
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ck_core::crypto::KdfParams;
 use ck_core::drive::Drive;
-use ck_core::vault::{SecondFactor, Vault};
+use ck_core::vault::{HardwareRequest, SecondFactor, Vault};
 use ck_core::{Progress, date, files};
 use ck_ui::{Task, color, column, error, finished, muted, note, primary, title};
 use eframe::egui::{self, Align2, CentralPanel, Frame, Key, Margin, RichText, TextEdit, TextureHandle, Ui, vec2};
@@ -38,6 +39,8 @@ pub struct App {
     last_activity: Activity,
     last_drive_check: Instant,
     kdf: KdfParams,
+    /// Whether the window is currently hidden from screenshots.
+    protected: Option<bool>,
 }
 
 /// Measured on two clocks: one can't be set back, the other keeps running while the
@@ -71,13 +74,17 @@ struct Unlock {
     notice: String,
     task: Option<Task<Vault>>,
     focused: bool,
+    /// Present if a security key can open this vault.
+    hardware: Option<HardwareRequest>,
+    pin: Zeroizing<String>,
+    used_card: bool,
 }
 
 /// What a screen wants the app to do next.
 #[allow(clippy::large_enum_variant)] // short-lived; never stored
 enum Next {
     Stay,
-    Open(Vault),
+    Open { vault: Vault, used_card: bool },
     Lock(String),
 }
 
@@ -99,6 +106,7 @@ impl App {
             last_activity: Activity::now(),
             last_drive_check: Instant::now(),
             kdf,
+            protected: None,
         };
         app.screen = app.closed_screen(String::new());
         app
@@ -110,7 +118,8 @@ impl App {
             Screen::NotPrepared
         } else if Vault::exists(&vault) {
             let authenticator = Vault::has_authenticator(&vault);
-            Screen::Unlock(Unlock { authenticator, notice, ..Unlock::default() })
+            let hardware = Vault::hardware_request(&vault);
+            Screen::Unlock(Unlock { authenticator, notice, hardware, ..Unlock::default() })
         } else {
             Screen::Setup(Box::new(Setup::new(vault, self.kdf)))
         }
@@ -127,6 +136,14 @@ impl App {
         // Text boxes keep an undo history; that must go too.
         ctx.data_mut(|d| d.clear());
         ctx.request_repaint();
+    }
+
+    /// How long the open vault may sit unused right now. `None` if it won't lock by itself:
+    /// because it is locked already, or because work is running.
+    pub fn locks_after(&self) -> Option<Duration> {
+        let Screen::Open(session) = &self.screen else { return None };
+        let minutes = session.auto_lock_minutes();
+        (minutes > 0 && !session.busy()).then(|| Duration::from_secs(u64::from(minutes) * 60))
     }
 
     fn watch(&mut self, ctx: &egui::Context) {
@@ -150,10 +167,13 @@ impl App {
                 _ => {}
             }
         }
-        if let Screen::Open(session) = &self.screen {
-            let limit = session.vault.index().settings.auto_lock_minutes;
-            if limit > 0 && idle > Duration::from_secs(u64::from(limit) * 60) && !session.busy() {
-                self.lock(ctx, format!("Locked after {limit} minutes without use."));
+        if let Screen::Open(session) = &mut self.screen {
+            session.poll();
+            if session.ready_to_lock() {
+                return self.lock(ctx, String::new());
+            }
+            if self.locks_after().is_some_and(|limit| idle > limit) {
+                self.lock(ctx, "Locked because it wasn't used for a while.".into());
             }
         }
         ctx.request_repaint_after(Duration::from_secs(2));
@@ -186,7 +206,7 @@ impl Unlock {
     fn show(&mut self, ui: &mut Ui, drive: &Drive) -> Next {
         if let Some(result) = finished(&mut self.task) {
             match result {
-                Ok(vault) => return Next::Open(vault),
+                Ok(vault) => return Next::Open { vault, used_card: self.used_card },
                 Err(e) => self.error = e,
             }
         }
@@ -222,8 +242,11 @@ impl Unlock {
                     Err(e) => self.error = e,
                 }
             }
+            if self.hardware.is_some() {
+                self.security_key(ui, drive);
+            }
             ui.add_space(4.0);
-            ui.checkbox(&mut self.read_only, "Read-only: change nothing on the drive");
+            ck_ui::checkbox(ui, &mut self.read_only, "Read-only: change nothing on the drive");
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -255,6 +278,7 @@ impl Unlock {
             let (dir, passphrase, read_only) = (drive.vault_dir(), self.passphrase.clone(), self.read_only);
             match SecondFactor::parse(&self.second) {
                 Ok(second) => {
+                    self.used_card = matches!(second, SecondFactor::Card(_));
                     self.task = Some(Task::spawn(ui.ctx(), move |_: &Progress| {
                         Vault::open(&dir, &passphrase, &second, date::unix_now(), read_only).map_err(|e| e.to_string())
                     }));
@@ -263,6 +287,34 @@ impl Unlock {
             }
         }
         Next::Stay
+    }
+
+    fn security_key(&mut self, ui: &mut Ui, drive: &Drive) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ck_hardware::ASKS_FOR_PIN {
+                let edit =
+                    TextEdit::singleline(&mut *self.pin).password(true).hint_text("Key's PIN").desired_width(110.0);
+                let r = ui.add(edit);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Security key PIN"));
+            }
+            let ready = !self.passphrase.is_empty() && (!ck_hardware::ASKS_FOR_PIN || !self.pin.is_empty());
+            let button = ui.add_enabled(ready, egui::Button::new("Unlock with a security key"));
+            if button.on_disabled_hover_text("Enter your passphrase first").clicked()
+                && let Some(request) = self.hardware.clone()
+            {
+                self.error.clear();
+                self.notice = "Plug in your security key, and touch it when it blinks.".into();
+                self.used_card = false;
+                let (dir, passphrase, read_only) = (drive.vault_dir(), self.passphrase.clone(), self.read_only);
+                let pin = self.pin.clone();
+                self.task = Some(Task::spawn(ui.ctx(), move |_: &Progress| {
+                    let answer = ck_hardware::answer(&request.salt, &request.credentials, &pin)?;
+                    let second = SecondFactor::Hardware { credential: answer.credential, secret: answer.secret };
+                    Vault::open(&dir, &passphrase, &second, date::unix_now(), read_only).map_err(|e| e.to_string())
+                }));
+            }
+        });
     }
 }
 
@@ -342,23 +394,34 @@ impl eframe::App for App {
                 let Screen::Unlock(unlock) = &mut self.screen else { unreachable!() };
                 unlock.show(ui, &self.drive)
             }),
+            Screen::Open(session) if session.locking => column(ui, 460.0, |ui| session.show_locking(ui)),
             Screen::Open(session) => session.show(ui, &self.drive, &self.logo, &mut self.clip, &mut self.encyclopedia),
         });
         match next.inner {
             Next::Stay => {}
-            Next::Open(vault) => {
+            Next::Open { vault, used_card } => {
                 self.last_activity = Activity::now();
                 ctx.data_mut(|d| d.clear());
-                self.screen = Screen::Open(Box::new(Session::new(vault)));
+                self.screen = Screen::Open(Box::new(Session::new(vault, used_card)));
                 ctx.request_repaint();
             }
-            Next::Lock(why) => self.lock(&ctx, why),
+            Next::Lock(why) => match &mut self.screen {
+                // Files on their way into a record would be lost. Hide everything, and lock
+                // as soon as they are in.
+                Screen::Open(session) if why.is_empty() && session.adding_files() > 0 => session.locking = true,
+                _ => self.lock(&ctx, why),
+            },
         }
         let version = format!("v{}", ck_core::VERSION);
         if !matches!(self.screen, Screen::Open(_)) {
             let at = ctx.content_rect().right_bottom() - vec2(10.0, 8.0);
             let small = egui::FontId::proportional(12.0);
             ui.painter().text(at, Align2::RIGHT_BOTTOM, version, small, color::muted());
+        }
+        // Hidden while locked too: that is where passphrases are typed.
+        let protect = !matches!(&self.screen, Screen::Open(s) if s.vault.index().settings.allow_capture);
+        if self.protected.replace(protect) != Some(protect) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(protect));
         }
         ck_ui::focus_ring(&ctx);
     }

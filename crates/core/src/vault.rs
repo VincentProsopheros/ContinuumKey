@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::crypto::{self, CardError, CardSecret, KdfParams, Key, TotpSecret};
+use crate::crypto::{self, CardError, CardSecret, KdfParams, Key, LockedKey, TotpSecret};
 use crate::files::{self, hex, unhex, with_suffix};
-use crate::model::{Attachment, Entry, Index};
+use crate::model::{Attachment, Entry, HardwareKey, Index};
 use crate::{Progress, date};
 
 const FORMAT: &str = "continuumkey-vault";
@@ -115,12 +115,35 @@ struct Header {
     kdf: KdfParams,
     salt: String,
     slots: Vec<Slot>,
+    /// Security keys. Versions that don't know about them ignore this and still open the
+    /// vault with the card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hardware: Vec<HardwareSlot>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct HardwareSlot {
+    /// Which of the key's credentials to ask for. Not secret.
+    credential: String,
+    sealed: String,
+}
+
+/// What to ask a security key for, so that it can help open this vault.
+#[derive(Clone)]
+pub struct HardwareRequest {
+    pub salt: [u8; 32],
+    pub credentials: Vec<Vec<u8>>,
 }
 
 /// What the user supplies besides the passphrase.
 pub enum SecondFactor {
     Card(CardSecret),
     Code(String),
+    /// A security key's answer to a [`HardwareRequest`].
+    Hardware {
+        credential: Vec<u8>,
+        secret: Key,
+    },
 }
 
 impl SecondFactor {
@@ -153,6 +176,28 @@ impl Header {
         }
     }
 
+    fn hardware_aad(&self, credential: &str) -> Vec<u8> {
+        let mut aad = self.aad(SlotKind::Card);
+        aad.extend_from_slice(format!("|hardware|{credential}").as_bytes());
+        aad
+    }
+
+    fn hardware_slot(&self, stretched: &Key, salt: &[u8], master: &Key, key: &HardwareKey) -> Result<HardwareSlot> {
+        let secret = Zeroizing::new(unhex(&key.secret).ok_or_else(|| damaged("a security key's record"))?);
+        let slot_key = crypto::derive(&[&stretched[..], &secret], salt, "continuumkey slot hardware v1");
+        let sealed = hex(&crypto::seal(&slot_key, &self.hardware_aad(&key.credential), &master[..]));
+        Ok(HardwareSlot { credential: key.credential.clone(), sealed })
+    }
+
+    /// The same for every key and every unlock, so that the answer is too.
+    fn hardware_salt(vault_id: &str) -> [u8; 32] {
+        *crypto::derive(&[vault_id.as_bytes()], b"", "continuumkey security key salt v1")
+    }
+
+    fn salt(&self) -> Result<[u8; 32]> {
+        unhex(&self.salt).and_then(|s| s.try_into().ok()).ok_or_else(|| damaged("the vault header"))
+    }
+
     fn new(
         vault_id: String,
         kdf: KdfParams,
@@ -160,11 +205,19 @@ impl Header {
         passphrase: &str,
         card: &CardSecret,
         totp: Option<&TotpSecret>,
+        hardware: &[HardwareKey],
     ) -> Result<Self> {
         let salt = crypto::random::<32>();
         let stretched = crypto::stretch(passphrase, &salt, kdf).ok_or(VaultError::LowMemory)?;
-        let mut header =
-            Self { format: FORMAT.into(), version: FORMAT_VERSION, vault_id, kdf, salt: hex(&salt), slots: Vec::new() };
+        let mut header = Self {
+            format: FORMAT.into(),
+            version: FORMAT_VERSION,
+            vault_id,
+            kdf,
+            salt: hex(&salt),
+            slots: Vec::new(),
+            hardware: Vec::new(),
+        };
         let key = Self::slot_key(&stretched, &salt, Some(card));
         let sealed = hex(&crypto::seal(&key, &header.aad(SlotKind::Card), &master[..]));
         header.slots.push(Slot { kind: SlotKind::Card, sealed });
@@ -176,6 +229,10 @@ impl Header {
             let sealed = hex(&crypto::seal(&key, &header.aad(SlotKind::Totp), &payload));
             header.slots.push(Slot { kind: SlotKind::Totp, sealed });
         }
+        for key in hardware {
+            let slot = header.hardware_slot(&stretched, &salt, master, key)?;
+            header.hardware.push(slot);
+        }
         Ok(header)
     }
 
@@ -183,13 +240,16 @@ impl Header {
         let (kind, card) = match second {
             SecondFactor::Card(card) => (SlotKind::Card, Some(card)),
             SecondFactor::Code(_) => (SlotKind::Totp, None),
+            SecondFactor::Hardware { credential, secret } => {
+                return self.unlock_hardware(passphrase, &hex(credential), secret);
+            }
         };
         let slot = self.slots.iter().find(|s| s.kind == kind).ok_or(match kind {
             SlotKind::Totp => VaultError::NoAuthenticator,
             SlotKind::Card => damaged("the vault header has no key-card slot"),
         })?;
         let bad = || damaged("the vault header");
-        let salt: [u8; 32] = unhex(&self.salt).and_then(|s| s.try_into().ok()).ok_or_else(bad)?;
+        let salt = self.salt()?;
         let sealed = unhex(&slot.sealed).ok_or_else(bad)?;
         let stretched = crypto::stretch(passphrase, &salt, self.kdf).ok_or(VaultError::LowMemory)?;
         let key = Self::slot_key(&stretched, &salt, card);
@@ -202,6 +262,16 @@ impl Header {
             }
         }
         Ok(Zeroizing::new(*master))
+    }
+
+    fn unlock_hardware(&self, passphrase: &str, credential: &str, secret: &Key) -> Result<Key> {
+        let slot = self.hardware.iter().find(|s| s.credential == credential).ok_or(VaultError::BadCredentials)?;
+        let salt = self.salt()?;
+        let sealed = unhex(&slot.sealed).ok_or_else(|| damaged("the vault header"))?;
+        let stretched = crypto::stretch(passphrase, &salt, self.kdf).ok_or(VaultError::LowMemory)?;
+        let key = crypto::derive(&[&stretched[..], &secret[..]], &salt, "continuumkey slot hardware v1");
+        let master = crypto::open(&key, &self.hardware_aad(credential), &sealed).ok_or(VaultError::BadCredentials)?;
+        Ok(Zeroizing::new(master[..].try_into().map_err(|_| damaged("the vault header"))?))
     }
 
     fn parse(bytes: &[u8]) -> Result<Self> {
@@ -379,7 +449,7 @@ fn read_chunk(from: &mut impl Read) -> io::Result<Zeroizing<Vec<u8>>> {
 pub struct Vault {
     dir: PathBuf,
     header: Header,
-    master: Key,
+    master: LockedKey,
     index: Index,
     read_only: bool,
     recovered: bool,
@@ -396,6 +466,19 @@ impl Vault {
         Header::load(dir).is_ok_and(|h| h.slots.iter().any(|s| s.kind == SlotKind::Totp))
     }
 
+    /// What to ask a security key for. `None` if no key was ever added.
+    pub fn hardware_request(dir: &Path) -> Option<HardwareRequest> {
+        let header = Header::load(dir).ok()?;
+        let credentials: Vec<_> = header.hardware.iter().filter_map(|s| unhex(&s.credential)).collect();
+        let salt = Header::hardware_salt(&header.vault_id);
+        (!credentials.is_empty()).then_some(HardwareRequest { salt, credentials })
+    }
+
+    /// The salt to use when registering a new security key for this vault.
+    pub fn hardware_salt(&self) -> [u8; 32] {
+        Header::hardware_salt(&self.header.vault_id)
+    }
+
     pub fn create(
         dir: &Path,
         passphrase: &str,
@@ -408,9 +491,10 @@ impl Vault {
         }
         fs::create_dir_all(dir.join("blobs"))?;
         let lock = take_lock(dir)?;
-        let master: Key = Zeroizing::new(crypto::random());
-        let header = Header::new(hex(&crypto::random::<16>()), kdf, &master, passphrase, card, totp)?;
+        let master = LockedKey::new(Zeroizing::new(crypto::random()));
+        let header = Header::new(hex(&crypto::random::<16>()), kdf, &master, passphrase, card, totp, &[])?;
         let mut index = Index::default();
+        index.settings.last_card_use = date::unix_now();
         index.card_secret = card.to_code().to_string();
         index.totp_secret = totp.map(|t| hex(&t[..]));
         let mut vault =
@@ -423,7 +507,7 @@ impl Vault {
 
     pub fn open(dir: &Path, passphrase: &str, second: &SecondFactor, now: i64, read_only: bool) -> Result<Self> {
         let header = Header::load(dir)?;
-        let master = header.unlock(passphrase, second, now)?;
+        let master = LockedKey::new(header.unlock(passphrase, second, now)?);
         let read_only = read_only || !files::is_writable(dir);
         let lock = if read_only { None } else { take_lock(dir)? };
         let path = dir.join("index.ck");
@@ -557,6 +641,56 @@ impl Vault {
         Some(Zeroizing::new(bytes[..].try_into().ok()?))
     }
 
+    /// For checking a passphrase and second factor on another thread, without unlocking
+    /// anything: practice, and confirmation.
+    pub fn credential_check(&self) -> CredentialCheck {
+        CredentialCheck { header: self.header.clone() }
+    }
+
+    /// Starts a change to how the vault is unlocked. Key stretching is slow, so the work
+    /// happens in [`CredentialChange::run`], which can go on another thread.
+    pub fn credential_change(&self) -> Result<CredentialChange> {
+        if self.read_only {
+            return Err(VaultError::ReadOnly);
+        }
+        Ok(CredentialChange {
+            header: self.header.clone(),
+            master: self.master.clone(),
+            card: self.card()?,
+            totp: self.totp(),
+            hardware: self.index.hardware.clone(),
+        })
+    }
+
+    /// Puts a prepared change into effect.
+    pub fn apply(&mut self, new: NewCredentials) -> Result<()> {
+        let old = (self.index.card_secret.clone(), self.index.totp_secret.clone(), self.index.hardware.clone());
+        let NewCredentials { header, card, totp, hardware } = new;
+        self.update(|index| {
+            index.card_secret = card.to_code().to_string();
+            index.totp_secret = totp.as_ref().map(|t| hex(&t[..]));
+            index.hardware = hardware;
+        })?;
+        if let Err(e) = header.store(&self.dir) {
+            // The old passphrase and card remain valid, so the index must agree.
+            let _ = self.header.store(&self.dir);
+            let _ = self.update(|index| (index.card_secret, index.totp_secret, index.hardware) = old);
+            return Err(e);
+        }
+        self.header = header;
+        Ok(())
+    }
+
+    /// Checks copies of this vault with the key already in memory.
+    pub fn backup_check(&self) -> BackupCheck {
+        BackupCheck {
+            vault_id: self.header.vault_id.clone(),
+            salt: self.header.salt.clone(),
+            master: self.master.clone(),
+            generation: self.index.generation,
+        }
+    }
+
     /// Replaces passphrase, card and authenticator together, after checking the
     /// current passphrase.
     pub fn change_credentials(
@@ -566,24 +700,119 @@ impl Vault {
         card: &CardSecret,
         totp: Option<&TotpSecret>,
     ) -> Result<()> {
-        if self.read_only {
-            return Err(VaultError::ReadOnly);
+        let new = self.credential_change()?.run(current, passphrase, card, totp)?;
+        self.apply(new)
+    }
+}
+
+pub struct CredentialCheck {
+    header: Header,
+}
+
+impl CredentialCheck {
+    pub fn run(&self, passphrase: &str, second: &SecondFactor, now: i64) -> Result<()> {
+        self.header.unlock(passphrase, second, now).map(|_| ())
+    }
+}
+
+/// Everything needed to work out a new header.
+pub struct CredentialChange {
+    header: Header,
+    master: LockedKey,
+    card: CardSecret,
+    totp: Option<TotpSecret>,
+    hardware: Vec<HardwareKey>,
+}
+
+/// A finished change, for [`Vault::apply`].
+pub struct NewCredentials {
+    header: Header,
+    card: CardSecret,
+    totp: Option<TotpSecret>,
+    hardware: Vec<HardwareKey>,
+}
+
+impl CredentialChange {
+    fn confirm(&self, current: &str) -> Result<()> {
+        self.header.unlock(current, &SecondFactor::Card(self.card.clone()), 0).map(|_| ())
+    }
+
+    /// New passphrase, card and authenticator. Security keys keep working.
+    pub fn run(
+        self,
+        current: &str,
+        passphrase: &str,
+        card: &CardSecret,
+        totp: Option<&TotpSecret>,
+    ) -> Result<NewCredentials> {
+        self.confirm(current)?;
+        let (id, kdf) = (self.header.vault_id.clone(), self.header.kdf);
+        let header = Header::new(id, kdf, &self.master, passphrase, card, totp, &self.hardware)?;
+        Ok(NewCredentials { header, card: card.clone(), totp: totp.cloned(), hardware: self.hardware })
+    }
+
+    /// Lets one more security key open the vault.
+    pub fn add_hardware(self, current: &str, key: HardwareKey) -> Result<NewCredentials> {
+        self.confirm(current)?;
+        let Self { mut header, master, card, totp, mut hardware } = self;
+        let salt = header.salt()?;
+        let stretched = crypto::stretch(current, &salt, header.kdf).ok_or(VaultError::LowMemory)?;
+        let slot = header.hardware_slot(&stretched, &salt, &master, &key)?;
+        header.hardware.retain(|s| s.credential != key.credential);
+        header.hardware.push(slot);
+        hardware.retain(|k| k.credential != key.credential);
+        hardware.push(key);
+        Ok(NewCredentials { header, card, totp, hardware })
+    }
+
+    /// Stops a security key from opening the vault. Quick, and needs no passphrase: the
+    /// vault is open, and access only gets narrower.
+    pub fn remove_hardware(self, credential: &str) -> NewCredentials {
+        let Self { mut header, card, totp, mut hardware, .. } = self;
+        header.hardware.retain(|s| s.credential != credential);
+        hardware.retain(|k| k.credential != credential);
+        NewCredentials { header, card, totp, hardware }
+    }
+}
+
+pub struct BackupCheck {
+    vault_id: String,
+    salt: String,
+    master: LockedKey,
+    generation: u64,
+}
+
+/// What a backup turned out to contain.
+#[derive(Debug, PartialEq)]
+pub struct BackupReport {
+    pub records: usize,
+    /// Attachments that can't be read.
+    pub damaged: Vec<String>,
+    /// It opens with an earlier passphrase or card, not today's.
+    pub old_credentials: bool,
+    /// How many times the vault was saved since.
+    pub saves_behind: u64,
+}
+
+impl BackupCheck {
+    /// Reads everything in the backup, to be sure it could replace the original.
+    pub fn run(&self, chosen: &Path, progress: &Progress) -> Result<BackupReport> {
+        let dir = find_vault(chosen).ok_or_else(|| damaged("there is no backup in that folder"))?;
+        let header = Header::load(&dir)?;
+        if header.vault_id != self.vault_id {
+            return Err(damaged("this is a backup of a different vault"));
         }
-        self.header.unlock(current, &SecondFactor::Card(self.card()?), 0)?;
-        let header = Header::new(self.header.vault_id.clone(), self.header.kdf, &self.master, passphrase, card, totp)?;
-        let old = (self.index.card_secret.clone(), self.index.totp_secret.clone());
-        self.update(|index| {
-            index.card_secret = card.to_code().to_string();
-            index.totp_secret = totp.map(|t| hex(&t[..]));
-        })?;
-        if let Err(e) = header.store(&self.dir) {
-            // The old passphrase and card remain valid, so the index must agree.
-            let _ = self.header.store(&self.dir);
-            let _ = self.update(|index| (index.card_secret, index.totp_secret) = old);
-            return Err(e);
-        }
-        self.header = header;
-        Ok(())
+        let path = dir.join("index.ck");
+        let load = |p: &Path| Vault::decrypt_index(&self.vault_id, &self.master, &fs::read(p)?);
+        let index = load(&path).or_else(|e| load(&with_suffix(&path, ".prev")).map_err(|_| e))?;
+        let all: Vec<Attachment> = index.entries.iter().flat_map(|e| e.attachments.iter().cloned()).collect();
+        let damaged = Blobs { dir: dir.join("blobs") }.verify(&all, progress)?;
+        Ok(BackupReport {
+            records: index.entries.len(),
+            damaged,
+            old_credentials: header.salt != self.salt,
+            saves_behind: self.generation.saturating_sub(index.generation),
+        })
     }
 }
 
@@ -661,6 +890,61 @@ pub fn copy_vault(from: &Path, to: &Path, progress: &Progress) -> Result<()> {
         }
     }
     result
+}
+
+/// Copies a backup to a drive that has no vault yet. Leftovers of a setup that never
+/// finished are moved aside rather than deleted, in case they are worth something.
+pub fn restore_vault(from: &Path, to: &Path, progress: &Progress) -> Result<()> {
+    if Vault::exists(to) {
+        return Err(VaultError::Occupied);
+    }
+    if to.exists() && fs::read_dir(to)?.next().is_some() {
+        fs::rename(to, files::unused_path(&with_suffix(to, "-unfinished")))?;
+    }
+    copy_vault(from, to, progress)
+}
+
+/// The encyclopedias and maps kept alongside a vault, on a drive or in a backup.
+pub fn library_beside(vault: &Path) -> Option<PathBuf> {
+    let in_backup = vault.join("library");
+    let on_drive = vault.with_file_name("library");
+    let is_drive = vault.parent().is_some_and(|p| p.ends_with(crate::drive::SYSTEM_DIR));
+    [Some(in_backup), is_drive.then_some(on_drive)].into_iter().flatten().find(|d| d.is_dir())
+}
+
+/// Copies archives that aren't in `to` yet, checking each.
+pub fn copy_library(from: &Path, to: &Path, progress: &Progress) -> Result<()> {
+    let mut list = Vec::new();
+    for file in fs::read_dir(from)?.flatten() {
+        let (path, target) = (file.path(), to.join(file.file_name()));
+        if path.extension().is_some_and(|e| e == "zim") && !target.exists() {
+            list.push((path, target, file.metadata()?.len()));
+        }
+    }
+    let size: u64 = list.iter().map(|f| f.2).sum();
+    if crate::library::free_space(to).is_some_and(|free| free < size) {
+        return Err(VaultError::Io(io::Error::new(io::ErrorKind::StorageFull, "not enough free space")));
+    }
+    let (done, _) = progress.get();
+    progress.set_total(done + size * 2);
+    fs::create_dir_all(to)?;
+    for (path, target, _) in list {
+        let part = with_suffix(&target, ".part");
+        let copied = files::copy_hashed(&path, &part, progress)
+            .and_then(|hash| Ok(files::sha256_file(&part, progress)? == hash));
+        match copied {
+            Ok(true) => fs::rename(&part, &target)?,
+            other => {
+                let _ = fs::remove_file(&part);
+                return Err(match other {
+                    _ if progress.cancelled() => VaultError::Cancelled,
+                    Err(e) => e.into(),
+                    Ok(_) => damaged(format!("{} was not copied correctly", target.display())),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Finds the vault in a folder chosen by the user: a backup folder, or another

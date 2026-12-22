@@ -88,6 +88,8 @@ impl Ui {
     #[track_caller]
     fn click(&mut self, label: &str) {
         self.wait(label);
+        self.widget(label).scroll_to_me();
+        self.settle();
         let node = self.widget(label);
         assert!(!node.accesskit_node().is_disabled(), "“{label}” is disabled in {:#?}", self.texts());
         node.click();
@@ -371,7 +373,7 @@ fn wikipedia() {
     fs::copy(archive, drive.library_dir().join("test.zim")).unwrap();
     // Articles may use characters no font has; the app then shows a box.
     let mut ui = unlock(Ui::start_with(Harness::builder().allow_missing_glyphs(), tmp.path()));
-    ui.click("Wikipedia");
+    ui.click("Library");
     ui.wait("Read");
     ui.shot("library");
     ui.click("Read");
@@ -415,4 +417,258 @@ fn wikipedia() {
     ui.click("Lock now");
     ui.wait("Key-card code");
     assert!(!ui.sees("Contents"));
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// Unfinished forms and uncollected results used to keep the vault open for ever.
+#[test]
+fn auto_lock_is_never_switched_off_for_long() {
+    let tmp = tempfile::tempdir().unwrap();
+    filled(tmp.path());
+    let mut ui = unlocked(tmp.path());
+    assert_eq!(ui.0.state().locks_after(), Some(5 * MINUTE));
+    ui.click("Settings");
+    ui.click("Change…");
+    assert_eq!(ui.0.state().locks_after(), Some(15 * MINUTE), "time to write down a card, but not for ever");
+    ui.click("Home");
+    assert_eq!(ui.0.state().locks_after(), Some(5 * MINUTE));
+    ui.click("Settings");
+    assert!(!ui.sees("Current passphrase"), "the form is gone");
+
+    // A check that ends while another page is open.
+    ui.click("Backup & checks");
+    ui.click("Check now");
+    ui.click("Home");
+    let start = Instant::now();
+    while ui.0.state().locks_after().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "still counts as busy");
+        std::thread::sleep(Duration::from_millis(20));
+        ui.settle();
+    }
+    ui.click("Backup & checks");
+    assert!(ui.sees("Everything on the drive is intact."));
+}
+
+#[test]
+fn locking_waits_for_files_being_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let drive = filled(tmp.path());
+    let big = tempfile::Builder::new().suffix(".bin").tempfile().unwrap();
+    const SIZE: usize = 80 << 20;
+    fs::write(big.path(), vec![5u8; SIZE]).unwrap();
+    let mut ui = unlocked(tmp.path());
+    ui.click("Property & ownership");
+    ui.click("New record");
+    ui.fill("Name", "Survey");
+    ui.0.input_mut().dropped_files.push(Arc::new(Dropped(big.path().into())));
+    ui.0.run_steps(1);
+    ui.widget("Lock now").click();
+    ui.settle();
+    assert!(!ui.sees("Survey"), "records are hidden at once");
+    ui.wait("Key-card code");
+    drop(ui);
+    let v = open(&drive);
+    let survey = v.index().entries.iter().find(|e| e.title == "Survey").expect("saved");
+    assert_eq!(survey.attachments.iter().map(|a| a.size).collect::<Vec<_>>(), [SIZE as u64]);
+    assert!(v.blobs().verify(&survey.attachments, &Progress::default()).unwrap().is_empty());
+}
+
+#[test]
+fn filtering_by_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    filled(tmp.path());
+    let mut ui = unlocked(tmp.path());
+    let choose = |ui: &mut Ui, owner: &str| {
+        let filter = |n: &egui_kittest::Node<'_>| n.accesskit_node().role() == Role::ComboBox;
+        ui.0.root().children_recursive().find(filter).expect("owner filter").click();
+        ui.settle();
+        ui.click(owner);
+    };
+    ui.click("All records");
+    assert!(ui.sees("Open Passport") && ui.sees("Open Joint checking"));
+    choose(&mut ui, "Sam");
+    ui.wait("Open Insulin prescription");
+    assert!(!ui.sees("Open Passport") && !ui.sees("Open Joint checking"));
+    choose(&mut ui, "No owner set");
+    ui.wait("Open If phones are down");
+    assert!(!ui.sees("Open Insulin prescription"));
+
+    // It stays while moving around, and new records start with that owner.
+    choose(&mut ui, "Sam");
+    ui.click("Contacts");
+    ui.click("New record");
+    assert_eq!(ui.widget("Owner").value().as_deref(), Some("Sam"));
+    ui.click("Pick…");
+    ui.click("Alex");
+    assert_eq!(ui.widget("Owner").value().as_deref(), Some("Alex"));
+    ui.click("Cancel");
+    ui.click("Discard");
+    // Opening a record from Home must show it whatever the filter says.
+    ui.click("Home");
+    ui.click("Open If phones are down");
+    ui.wait("Library steps, noon and 6 pm");
+    assert!(ui.sees("Everyone"));
+}
+
+#[test]
+fn importing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let drive = filled(tmp.path());
+    let file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+    fs::write(file.path(), "name,url,username,password\nExample Mail,https://mail.example,alex,hunter2\n").unwrap();
+    let mut ui = unlocked(tmp.path());
+    let drop_file = |ui: &mut Ui| {
+        ui.0.input_mut().dropped_files.push(Arc::new(Dropped(file.path().into())));
+        ui.settle();
+    };
+    ui.click("Digital accounts");
+    drop_file(&mut ui);
+    ui.wait("New: 0 contacts and 1 accounts.");
+    ui.fill("Owner of these records", "Alex");
+    ui.shot("import");
+    ui.click("Import");
+    ui.wait("Imported 1 records.");
+    drop_file(&mut ui);
+    ui.wait("1 more are in the vault already");
+    ui.click("Cancel");
+    drop(ui);
+    let v = open(&drive);
+    let mail = v.index().entries.iter().find(|e| e.title == "Example Mail").unwrap();
+    assert_eq!(mail.person, "Alex");
+    assert!(mail.fields.iter().any(|f| f.label == "Password" && f.value == "hunter2" && f.hidden));
+}
+
+#[test]
+fn practising() {
+    let tmp = tempfile::tempdir().unwrap();
+    filled(tmp.path());
+    let mut ui = unlocked(tmp.path());
+    ui.click("Backup & checks");
+    ui.fill("Your passphrase", PASS);
+    ui.fill("Code on your key card", &card().to_code()[..43]);
+    ui.click("Try them");
+    ui.wait("A key-card code has 36 characters");
+    ui.fill("Code on your key card", &card().to_code());
+    ui.click("Try them");
+    ui.wait("Both are right.");
+    ui.shot("practice");
+}
+
+#[test]
+fn full_text_search_and_find_on_page() {
+    let Some(archive) = std::env::var_os("CK_TEST_ZIM") else {
+        eprintln!("SKIPPED: CK_TEST_ZIM is not set");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let drive = filled(tmp.path());
+    fs::create_dir_all(drive.library_dir()).unwrap();
+    fs::copy(archive, drive.library_dir().join("test.zim")).unwrap();
+    let mut ui = unlock(Ui::start_with(Harness::builder().allow_missing_glyphs(), tmp.path()));
+    ui.click("Library");
+    ui.click("Read");
+    ui.wait("America the Beautiful");
+    let search = ui.texts().into_iter().find(|t| t.starts_with("Search ") && t != "Search records").unwrap();
+    ui.fill(&search, "glaucoma blindness");
+    ui.wait("IN THE TEXT");
+    ui.wait("blind by age seven");
+    ui.shot("wiki-fulltext");
+    ui.click("Ray Charles");
+    ui.wait("Contents");
+    ui.fill("Find on page", "glaucoma");
+    ui.wait("1 of ");
+    ui.shot("wiki-find");
+    ui.fill("Find on page", "no such words here");
+    ui.wait("0 of 0");
+}
+
+#[test]
+fn map() {
+    let Some(archive) = std::env::var_os("CK_TEST_MAP") else {
+        eprintln!("SKIPPED: CK_TEST_MAP is not set");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let drive = filled(tmp.path());
+    fs::create_dir_all(drive.library_dir()).unwrap();
+    fs::copy(archive, drive.library_dir().join("map.zim")).unwrap();
+    let mut ui = unlock(Ui::start_with(Harness::builder().allow_missing_glyphs(), tmp.path()));
+    ui.click("Library");
+    ui.click("Read");
+    ui.wait("Whole area");
+    let load = |ui: &mut Ui| {
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(60));
+            ui.settle();
+        }
+    };
+    load(&mut ui);
+    ui.shot("map-area");
+    let search = ui.texts().into_iter().find(|t| t.starts_with("Search places in")).unwrap();
+    ui.fill(&search, "andorra la");
+    ui.wait("Andorra la Vella");
+    ui.click("Andorra la Vella");
+    for _ in 0..2 {
+        ui.click("Zoom in");
+    }
+    load(&mut ui);
+    ui.shot("map-town");
+}
+
+/// `CK_TEST_GUIDE` is a guide made of documents, such as `zimgit-water_en`.
+#[test]
+fn guides_with_documents() {
+    let Some(archive) = std::env::var_os("CK_TEST_GUIDE") else {
+        eprintln!("SKIPPED: CK_TEST_GUIDE is not set");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let drive = filled(tmp.path());
+    fs::create_dir_all(drive.library_dir()).unwrap();
+    fs::copy(archive, drive.library_dir().join("guide.zim")).unwrap();
+    let mut ui = unlock(Ui::start_with(Harness::builder().allow_missing_glyphs(), tmp.path()));
+    ui.click("Library");
+    ui.click("Read");
+    ui.wait("Main page");
+    std::thread::sleep(Duration::from_millis(500));
+    ui.shot("guide");
+    // The list is drawn by the app, so click where its first entry is.
+    ui.0.hover_at(egui::pos2(340.0, 172.0));
+    ui.0.run_steps(2);
+    for pressed in [true, false] {
+        ui.0.event(egui::Event::PointerButton {
+            pos: egui::pos2(340.0, 172.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    ui.wait("Page 1 of");
+    ui.shot("guide-document");
+    ui.click("Close");
+    ui.wait("Main page");
+}
+
+/// `CK_TEST_HEIC` is any photo in that format.
+#[test]
+fn iphone_photos() {
+    let Some(photo) = std::env::var_os("CK_TEST_HEIC") else {
+        eprintln!("SKIPPED: CK_TEST_HEIC is not set");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let drive = filled(tmp.path());
+    let mut v = open(&drive);
+    let mut e = entry(Category::Property, "Bicycle", "Alex");
+    let file = fs::File::open(photo).unwrap();
+    e.attachments.push(v.blobs().write("IMG_0001.HEIC", file, &Progress::default()).unwrap());
+    v.put_entry(e).unwrap();
+    drop(v);
+    let mut ui = unlocked(tmp.path());
+    ui.click("Property & ownership");
+    ui.click("Open Bicycle");
+    ui.click("View");
+    ui.wait("Zoom in");
+    ui.shot("heic");
 }

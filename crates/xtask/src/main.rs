@@ -265,6 +265,10 @@ fn kit() -> Result {
     for licence in ["Inter-OFL.txt", "JetBrainsMono-OFL.txt"] {
         fs::copy(Path::new("assets/fonts").join(licence), payload.join("licenses").join(licence))?;
     }
+    for licence in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        fs::copy(licence, payload.join("licenses").join(licence))?;
+    }
+    fs::write(payload.join("licenses/THIRD-PARTY.txt"), third_party_licences()?)?;
 
     let mut hashes = BTreeMap::new();
     for file in walk(&payload)? {
@@ -278,6 +282,76 @@ fn kit() -> Result {
         println!("  not included: {} (no build in dist/parts)", platform.name);
     }
     Ok(())
+}
+
+/// The licence texts of every library that is compiled in, as most of them require.
+fn third_party_licences() -> Result<String> {
+    let cargo = || Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+    let output = |c: &mut Command| -> Result<String> {
+        let out = c.output()?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned().into());
+        }
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    // Which are really used: not those only needed for building and testing.
+    let mut tree = cargo();
+    tree.args(["tree", "--locked", "-e", "normal", "--target", "all", "--prefix", "none", "-f", "{p}"]);
+    for package in ["continuumkey", "continuumkey-text", "continuumkey-setup"] {
+        tree.args(["-p", package]);
+    }
+    let tree = output(&mut tree)?;
+    let used: std::collections::BTreeSet<(&str, &str)> = tree
+        .lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            Some((words.next()?, words.next()?.trim_start_matches('v')))
+        })
+        .collect();
+    let metadata: serde_json::Value =
+        serde_json::from_str(&output(cargo().args(["metadata", "--locked", "--format-version", "1"]))?)?;
+
+    let mut out = String::from(
+        "ContinuumKey is built from the open-source libraries below. Their licences follow the list.\n\n\
+         It also contains the EFF large word list (Electronic Frontier Foundation, CC BY 3.0) and the fonts Inter \
+         and JetBrains Mono (SIL Open Font License, in files of their own).\n\
+         Maps and encyclopedias are downloaded separately and have licences of their own.\n\n",
+    );
+    // Many libraries share one text word for word.
+    let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut without = Vec::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let (name, version) = (package["name"].as_str().unwrap_or(""), package["version"].as_str().unwrap_or(""));
+        if package["source"].is_null() || !used.contains(&(name, version)) {
+            continue;
+        }
+        let label = format!("{name} {version}");
+        let licence = package["license"].as_str().unwrap_or("see its own text");
+        out.push_str(&format!("{label}: {licence}\n"));
+        let dir = Path::new(package["manifest_path"].as_str().unwrap_or("")).parent().map(Path::to_owned);
+        let mut found = false;
+        for file in dir.iter().flat_map(fs::read_dir).flatten().flatten() {
+            let file_name = file.file_name().to_string_lossy().to_uppercase();
+            let is_licence = ["LICEN", "COPYING", "NOTICE", "COPYRIGHT"].iter().any(|w| file_name.starts_with(w));
+            if is_licence && let Ok(text) = fs::read_to_string(file.path()) {
+                found = true;
+                texts.entry(text.replace("\r\n", "\n").trim().to_owned()).or_default().push(label.clone());
+            }
+        }
+        if !found {
+            without.push(label);
+        }
+    }
+    if !without.is_empty() {
+        out.push_str(&format!(
+            "\nThese come without a text of their own; the standard one for the licence named above applies: {}.\n",
+            without.join(", ")
+        ));
+    }
+    for (text, packages) in texts {
+        out.push_str(&format!("\n{}\n{}\n\n{text}\n", "=".repeat(78), packages.join(", ")));
+    }
+    Ok(out)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result {

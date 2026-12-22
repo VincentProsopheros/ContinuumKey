@@ -123,7 +123,7 @@ impl Installer {
                 None => {
                     title(ui, what);
                     let progress = task.as_ref().map_or(0.0, |t| t.progress.fraction());
-                    ui.add(ck_ui::progress(progress).show_percentage());
+                    ck_ui::progress(ui, progress);
                     muted(
                         ui,
                         "Don't unplug the drive. If the system asks for permission, that is this installer wanting to format it.",
@@ -222,7 +222,7 @@ impl Installer {
                 check = Some(Task::spawn(ui.ctx(), move |p: &Progress| payload?.compare(&root, p)));
             }
             if let Some(task) = &check {
-                ui.add(ck_ui::progress(task.progress.fraction()));
+                ck_ui::progress(ui, task.progress.fraction());
             }
             match &result {
                 Some(bad) if bad.is_empty() => {

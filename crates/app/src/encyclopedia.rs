@@ -1,15 +1,24 @@
-//! Choosing, downloading and opening offline Wikipedia editions.
+//! The library: choosing, downloading and opening encyclopedias, guides and maps.
 
 use std::path::{Path, PathBuf};
 
-use ck_core::library::{self, DownloadProgress, Installed, LANGUAGES, Offer, RESERVE};
+use ck_core::library::{self, DownloadProgress, Installed, LANGUAGES, Offer, RESERVE, Topic};
+use ck_core::map::is_map;
+use ck_core::zim::Zim;
 use ck_core::{Progress, human_size};
 use ck_ui::{Task, card, color, confirm, error, finished, muted, note, primary, right, subtitle, title};
 use eframe::egui::{self, Button, RichText, ScrollArea, TextEdit, Ui};
 
+use crate::mapview::MapView;
 use crate::reader::Reader;
 
 type Scan = (Vec<Installed>, Vec<String>);
+
+/// Whatever is open for reading.
+enum Open {
+    Articles(Box<Reader>),
+    Map(Box<MapView>),
+}
 
 pub struct Encyclopedia {
     dir: PathBuf,
@@ -19,6 +28,7 @@ pub struct Encyclopedia {
     scanned: bool,
     free: Option<u64>,
 
+    topic: Topic,
     language: usize,
     filter: String,
     offers: Vec<Offer>,
@@ -26,7 +36,7 @@ pub struct Encyclopedia {
     download: Option<(Offer, Option<Task<PathBuf, DownloadProgress>>)>,
     importing: Option<Task<PathBuf>>,
 
-    reader: Option<Reader>,
+    reader: Option<Open>,
     deleting: Option<PathBuf>,
     error: String,
     message: String,
@@ -41,6 +51,7 @@ impl Encyclopedia {
             scan: None,
             scanned: false,
             free: None,
+            topic: Topic::Wikipedia,
             language: 0,
             filter: String::new(),
             offers: Vec::new(),
@@ -110,14 +121,18 @@ impl Encyclopedia {
             self.rescan(ui.ctx());
         }
         if let Some(reader) = &mut self.reader {
-            if reader.show(ui) {
+            let done = match reader {
+                Open::Articles(reader) => reader.show(ui),
+                Open::Map(map) => map.show(ui),
+            };
+            if done {
                 self.reader = None;
             }
             return;
         }
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            title(ui, "Wikipedia");
-            ui.label("Keep a copy of Wikipedia on this drive and read it without internet. It opens inside this app, so nothing is left behind on the computer.");
+            title(ui, "Library");
+            ui.label("Wikipedia, medical and practical guides, and maps, to use without internet. They open inside this app, so nothing is left behind on the computer.");
             error(ui, &self.error);
             if !self.message.is_empty() {
                 note(ui, color::success(), &self.message);
@@ -129,7 +144,7 @@ impl Encyclopedia {
         if let Some(path) = &self.deleting {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let text = format!("{name} will be deleted from the drive. You'd need internet to get it again.");
-            if let Some(yes) = confirm(ui.ctx(), "Delete this encyclopedia?", &text, "Delete") {
+            if let Some(yes) = confirm(ui.ctx(), "Delete this from the library?", &text, "Delete") {
                 if yes && let Err(e) = std::fs::remove_file(path) {
                     self.error = e.to_string();
                 }
@@ -183,8 +198,13 @@ impl Encyclopedia {
     fn open(&mut self, ctx: &egui::Context, path: &Path) {
         self.error.clear();
         self.message.clear();
-        match Reader::open(ctx, path) {
-            Ok(reader) => self.reader = Some(reader),
+        let opened = if Zim::open(path).is_ok_and(|z| is_map(&z)) {
+            MapView::open(path).map(|m| Open::Map(Box::new(m)))
+        } else {
+            Reader::open(ctx, path).map(|r| Open::Articles(Box::new(r)))
+        };
+        match opened {
+            Ok(open) => self.reader = Some(open),
             Err(e) => self.error = e,
         }
     }
@@ -196,10 +216,10 @@ impl Encyclopedia {
                 let (done, total) = task.progress.receive.get();
                 let checking = total > 0 && done >= total;
                 if checking {
-                    ui.add(ck_ui::progress(task.progress.verify.fraction()).show_percentage());
+                    ck_ui::progress(ui, task.progress.verify.fraction());
                     muted(ui, "Reading it back from the drive to be sure every byte arrived…");
                 } else {
-                    ui.add(ck_ui::progress(task.progress.receive.fraction()).show_percentage());
+                    ck_ui::progress(ui, task.progress.receive.fraction());
                     muted(ui, format!("{} of {}", human_size(done), human_size(total.max(offer.size))));
                 }
                 ui.horizontal(|ui| {
@@ -213,7 +233,7 @@ impl Encyclopedia {
         if let Some(task) = &self.importing {
             card(ui, |ui| {
                 ui.label("Copying to the drive");
-                ui.add(ck_ui::progress(task.progress.fraction()).show_percentage());
+                ck_ui::progress(ui, task.progress.fraction());
                 if ui.button("Cancel").clicked() {
                     task.progress.cancel();
                 }
@@ -222,7 +242,16 @@ impl Encyclopedia {
     }
 
     fn available(&mut self, ui: &mut Ui) {
-        subtitle(ui, "Get Wikipedia");
+        subtitle(ui, "Get more");
+        ui.horizontal_wrapped(|ui| {
+            for topic in Topic::ALL {
+                if ck_ui::tab(ui, self.topic == topic, topic.name()).clicked() {
+                    self.topic = topic;
+                    self.filter.clear();
+                }
+            }
+        });
+        ui.label(self.topic.about());
         if let Some(free) = self.free {
             muted(ui, format!("Free space on the drive: {}", human_size(free)));
         }
@@ -235,7 +264,7 @@ impl Encyclopedia {
                 }
             });
             let idle = self.listing.is_none();
-            if ui.add_enabled(idle, Button::new("Show available editions")).clicked() {
+            if ui.add_enabled(idle, Button::new("Show what's available")).clicked() {
                 self.error.clear();
                 let code = LANGUAGES[self.language].0;
                 self.listing = Some(Task::spawn(ui.ctx(), move |_: &Progress| library::fetch_offers(code)));
@@ -256,12 +285,15 @@ impl Encyclopedia {
         });
         muted(
             ui,
-            "Uses the internet to contact Kiwix, the non-profit that packages Wikipedia for offline use. Nothing about you or your records is sent.",
+            "Uses the internet to contact Kiwix, the non-profit that packages all of this for offline use. Nothing about you or your records is sent.",
         );
         if self.offers.is_empty() {
             return;
         }
-        let hint = "Filter, e.g. medicine";
+        let hint = match self.topic {
+            Topic::Maps => "Filter, e.g. a country",
+            _ => "Filter, e.g. chemistry",
+        };
         ui.add(TextEdit::singleline(&mut self.filter).hint_text(hint).desired_width(260.0));
 
         let filter = self.filter.to_lowercase();
@@ -271,10 +303,13 @@ impl Encyclopedia {
         let best = self
             .offers
             .iter()
+            .filter(|o| self.topic == Topic::Wikipedia && o.topic() == Some(Topic::Wikipedia))
             .find(|o| fits(o) && (o.name.ends_with("_all") || o.name.contains("simple")))
             .map(|o| o.url.clone());
         let mut start = None;
-        for offer in &self.offers {
+        let mut any = false;
+        for offer in self.offers.iter().filter(|o| o.topic() == Some(self.topic)) {
+            any = true;
             let text = format!("{} {} {}", offer.title, offer.summary, offer.name).to_lowercase();
             if !filter.split_whitespace().all(|w| text.contains(w)) {
                 continue;
@@ -300,11 +335,19 @@ impl Encyclopedia {
                                 }
                             });
                             let articles = group_digits(offer.articles);
-                            muted(ui, format!("{}  ·  {articles} entries  ·  {}", offer.contents(), offer.date));
+                            let size = if self.topic == Topic::Maps {
+                                String::new()
+                            } else {
+                                format!("  ·  {articles} entries")
+                            };
+                            muted(ui, format!("{}{size}  ·  {}", offer.contents(), offer.date));
                         });
                     });
                 });
             });
+        }
+        if !any {
+            muted(ui, "Nothing on this subject in this language. Try English.");
         }
         if let Some(offer) = start {
             self.error.clear();
@@ -319,6 +362,9 @@ impl Encyclopedia {
 /// Many editions are just titled "Wikipedia", so add the topic from the file name:
 /// `wikipedia_en_top-mini` is about "top mini".
 fn edition_name(offer: &Offer) -> String {
+    if offer.topic() != Some(Topic::Wikipedia) {
+        return offer.title.clone();
+    }
     let topic = offer.name.splitn(3, '_').nth(2).unwrap_or("").replace(['_', '-'], " ");
     match topic.as_str() {
         "" => offer.title.clone(),

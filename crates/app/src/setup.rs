@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ck_core::Progress;
 use ck_core::crypto::KdfParams;
 use ck_core::drive::Drive;
-use ck_core::vault::{Vault, copy_vault, find_vault};
+use ck_core::vault::{Vault, copy_library, find_vault, library_beside, restore_vault};
 use ck_ui::{Task, card, error, finished, muted, primary, subtitle, title};
 use eframe::egui::Ui;
 
@@ -17,7 +17,8 @@ pub struct Setup {
     kdf: KdfParams,
     credentials: Option<Credentials>,
     creating: Option<Task<Vault>>,
-    restoring: Option<Task<()>>,
+    /// Yields a remark if not everything could be brought back.
+    restoring: Option<Task<String>>,
     error: String,
 }
 
@@ -28,13 +29,14 @@ impl Setup {
 
     pub fn show(&mut self, ui: &mut Ui, drive: &Drive) -> Next {
         match finished(&mut self.creating) {
-            Some(Ok(vault)) => return Next::Open(vault),
+            Some(Ok(vault)) => return Next::Open { vault, used_card: false },
             Some(Err(e)) => self.error = e,
             None => {}
         }
         match finished(&mut self.restoring) {
-            Some(Ok(())) => {
-                return Next::Lock("Backup restored. Unlock it with the passphrase and card it was made with.".into());
+            Some(Ok(remark)) => {
+                let done = "Backup restored. Unlock it with the passphrase and card it was made with.";
+                return Next::Lock(format!("{done} {remark}").trim().to_owned());
             }
             Some(Err(e)) => self.error = e,
             None => {}
@@ -46,7 +48,7 @@ impl Setup {
         }
         if let Some(task) = &self.restoring {
             title(ui, "Restoring");
-            ui.add(ck_ui::progress(task.progress.fraction()).show_percentage());
+            ck_ui::progress(ui, task.progress.fraction());
             if ui.button("Cancel").clicked() {
                 task.progress.cancel();
             }
@@ -87,8 +89,15 @@ impl Setup {
                     Some(from) => {
                         self.error.clear();
                         let to = self.dir.clone();
+                        let library = drive.library_dir();
                         self.restoring = Some(Task::spawn(ui.ctx(), move |p: &Progress| {
-                            copy_vault(&from, &to, p).map_err(|e| e.to_string())
+                            restore_vault(&from, &to, p).map_err(|e| e.to_string())?;
+                            // Encyclopedias can be downloaded again; the records couldn't be.
+                            let copied = library_beside(&from).map(|l| copy_library(&l, &library, p));
+                            Ok(match copied {
+                                Some(Err(e)) => format!("The library wasn't copied: {e}"),
+                                _ => String::new(),
+                            })
                         }));
                     }
                     None => self.error = "There's no ContinuumKey backup in that folder.".into(),

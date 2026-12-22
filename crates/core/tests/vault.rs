@@ -3,8 +3,11 @@ use std::path::Path;
 
 use ck_core::Progress;
 use ck_core::crypto::{CardSecret, KdfParams, TotpSecret, totp_code};
-use ck_core::model::{Category, Entry};
-use ck_core::vault::{SecondFactor, Vault, VaultError, copy_vault, find_vault};
+use ck_core::drive::Drive;
+use ck_core::model::{Category, Entry, HardwareKey};
+use ck_core::vault::{
+    SecondFactor, Vault, VaultError, copy_library, copy_vault, find_vault, library_beside, restore_vault,
+};
 use zeroize::Zeroizing;
 
 const PASS: &str = "correct horse battery staple";
@@ -261,4 +264,148 @@ fn backup_during_edits_is_complete() {
             assert!(copy.blobs().verify(&copy.attachments(), &p).unwrap().is_empty());
         }
     }
+}
+
+fn key(n: u8) -> HardwareKey {
+    HardwareKey {
+        name: format!("Key {n}"),
+        credential: format!("{n:02x}").repeat(16),
+        secret: format!("{n:02x}").repeat(32),
+    }
+}
+fn answer(n: u8) -> SecondFactor {
+    SecondFactor::Hardware { credential: vec![n; 16], secret: Zeroizing::new([n; 32]) }
+}
+fn open_with(dir: &Path, pass: &str, second: SecondFactor) -> Result<Vault, VaultError> {
+    Vault::open(dir, pass, &second, NOW, false)
+}
+
+#[test]
+fn security_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut v = create(tmp.path());
+    v.put_entry(bank()).unwrap();
+    assert!(Vault::hardware_request(tmp.path()).is_none());
+    assert!(v.credential_change().unwrap().add_hardware("wrong", key(1)).is_err());
+    for n in [1, 2] {
+        let new = v.credential_change().unwrap().add_hardware(PASS, key(n)).unwrap();
+        v.apply(new).unwrap();
+    }
+    let request = Vault::hardware_request(tmp.path()).unwrap();
+    assert_eq!(request.credentials, [vec![1; 16], vec![2; 16]]);
+    assert_eq!(request.salt, v.hardware_salt());
+    drop(v);
+
+    assert_eq!(open_with(tmp.path(), PASS, answer(1)).unwrap().index().entries.len(), 1);
+    drop(open_with(tmp.path(), PASS, answer(2)).unwrap());
+    drop(open(tmp.path(), PASS, 1).unwrap());
+    // Both the passphrase and the right key are needed.
+    assert!(matches!(open_with(tmp.path(), "wrong", answer(1)), Err(VaultError::BadCredentials)));
+    let forged = SecondFactor::Hardware { credential: vec![1; 16], secret: Zeroizing::new([9; 32]) };
+    assert!(matches!(open_with(tmp.path(), PASS, forged), Err(VaultError::BadCredentials)));
+    assert!(matches!(open_with(tmp.path(), PASS, answer(3)), Err(VaultError::BadCredentials)));
+
+    // Keys survive a new passphrase, and stop working once removed.
+    let mut v = open(tmp.path(), PASS, 1).unwrap();
+    v.change_credentials(PASS, NEW_PASS, &card(1), None).unwrap();
+    let new = v.credential_change().unwrap().remove_hardware(&key(2).credential);
+    v.apply(new).unwrap();
+    drop(v);
+    assert!(open_with(tmp.path(), PASS, answer(1)).is_err());
+    drop(open_with(tmp.path(), NEW_PASS, answer(1)).unwrap());
+    assert!(open_with(tmp.path(), NEW_PASS, answer(2)).is_err());
+}
+
+/// Version 1.0 didn't know about security keys. It must still open such a vault with the
+/// card, which it does as long as they are an extra field that it ignores.
+#[test]
+fn security_keys_are_an_addition_to_the_header() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut v = create(tmp.path());
+    let plain = fs::read_to_string(tmp.path().join("vault.hdr")).unwrap();
+    assert!(!plain.contains("hardware"), "nothing changes for vaults without keys");
+    let new = v.credential_change().unwrap().add_hardware(PASS, key(1)).unwrap();
+    v.apply(new).unwrap();
+    drop(v);
+    let mut header: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(tmp.path().join("vault.hdr")).unwrap()).unwrap();
+    assert_eq!(header["version"], 1);
+    header.as_object_mut().unwrap().remove("hardware");
+    fs::write(tmp.path().join("vault.hdr"), header.to_string()).unwrap();
+    open(tmp.path(), PASS, 1).unwrap();
+}
+
+#[test]
+fn practising_checks_both_factors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let check = create(tmp.path()).credential_check();
+    check.run(PASS, &SecondFactor::Card(card(1)), NOW).unwrap();
+    assert!(check.run("x", &SecondFactor::Card(card(1)), NOW).is_err());
+    assert!(check.run(PASS, &SecondFactor::Card(card(2)), NOW).is_err());
+}
+
+#[test]
+fn checking_backups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Progress::default();
+    let (live, backup) = (tmp.path().join("live"), tmp.path().join("bk"));
+    let mut v = create(&live);
+    let mut e = bank();
+    e.attachments.push(v.blobs().write("deed.pdf", &b"hello"[..], &p).unwrap());
+    v.put_entry(e).unwrap();
+    copy_vault(&live, &backup, &p).unwrap();
+    let report = v.backup_check().run(&backup, &p).unwrap();
+    assert_eq!((report.records, report.damaged.len(), report.old_credentials, report.saves_behind), (1, 0, false, 0));
+
+    v.put_entry(bank()).unwrap();
+    v.change_credentials(PASS, NEW_PASS, &card(1), None).unwrap();
+    let report = v.backup_check().run(&backup, &p).unwrap();
+    assert!(report.old_credentials && report.saves_behind == 2);
+
+    let blob = fs::read_dir(backup.join("blobs")).unwrap().next().unwrap().unwrap().path();
+    fs::write(blob, "rot").unwrap();
+    assert_eq!(v.backup_check().run(&backup, &p).unwrap().damaged, ["deed.pdf"]);
+
+    let other = tmp.path().join("other");
+    drop(create(&other));
+    assert!(v.backup_check().run(&other, &p).unwrap_err().to_string().contains("different vault"));
+    assert!(v.backup_check().run(tmp.path(), &p).is_err());
+}
+
+/// An interrupted setup leaves files behind that used to block restoring for good.
+#[test]
+fn restoring_after_an_interrupted_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Progress::default();
+    let (backup, target) = (tmp.path().join("bk"), tmp.path().join("drive/vault"));
+    drop(create(&backup));
+    fs::create_dir_all(target.join("blobs")).unwrap();
+    fs::write(target.join("index.ck"), "half").unwrap();
+    restore_vault(&backup, &target, &p).unwrap();
+    drop(open(&target, PASS, 1).unwrap());
+    let aside = tmp.path().join("drive/vault-unfinished/index.ck");
+    assert_eq!(fs::read_to_string(aside).unwrap(), "half", "kept, not deleted");
+    assert!(matches!(restore_vault(&backup, &target, &p), Err(VaultError::Occupied)), "never over a real vault");
+}
+
+#[test]
+fn backups_can_include_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Progress::default();
+    let drive = Drive::new(tmp.path().join("drive"));
+    drop(create(&drive.vault_dir()));
+    fs::create_dir_all(drive.library_dir()).unwrap();
+    fs::write(drive.library_dir().join("a.zim"), vec![7; 3000]).unwrap();
+    fs::write(drive.library_dir().join("b.zim.part"), "unfinished").unwrap();
+
+    let backup = tmp.path().join("bk");
+    copy_vault(&drive.vault_dir(), &backup, &p).unwrap();
+    assert!(library_beside(&backup).is_none());
+    let from = library_beside(&drive.vault_dir()).unwrap();
+    copy_library(&from, &backup.join("library"), &p).unwrap();
+    let copied = library_beside(&backup).unwrap();
+    assert_eq!(fs::read(copied.join("a.zim")).unwrap(), vec![7; 3000]);
+    assert!(!copied.join("b.zim.part").exists());
+    copy_library(&from, &copied, &p).unwrap(); // nothing left to do
+    assert_eq!(find_vault(&backup).unwrap(), backup);
 }

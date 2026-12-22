@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use ck_core::drive::Drive;
 use ck_core::model::{Attachment, Category, Entry, Field};
 use ck_core::vault::Vault;
-use ck_core::{Progress, date, files, human_size};
+use ck_core::{Progress, date, files, human_size, import};
 use ck_ui::{Task, card, color, confirm, danger, error, finished, muted, note, primary, right, subtitle, title};
 use eframe::egui::{self, Panel, RichText, ScrollArea, TextEdit, Ui};
 
@@ -32,8 +32,36 @@ struct Editor {
     error: String,
 }
 
+/// Contacts or passwords read from a file, waiting for the user's go-ahead.
+struct Import {
+    entries: Vec<Entry>,
+    /// How many were left out because the vault already has them.
+    known: usize,
+    owner: String,
+}
+
+/// What the list was made from. Searching and sorting again is only needed when one of
+/// these changes, not each time the screen is drawn.
+#[derive(PartialEq)]
+struct ListKey {
+    generation: u64,
+    category: Option<Category>,
+    search: String,
+    owner: Option<String>,
+}
+
+struct List {
+    key: ListKey,
+    /// Positions in the vault's list of records.
+    shown: Vec<usize>,
+    owners: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Records {
+    list: Option<List>,
+    reading: Option<Task<Vec<Entry>>>,
+    import: Option<Import>,
     selected: Option<String>,
     /// Show only this person's records; an empty name means those without an owner.
     owner: Option<String>,
@@ -56,6 +84,37 @@ impl Records {
         self.editor.as_ref().is_some_and(|e| !e.adding.is_empty() || e.entry != e.original)
     }
 
+    /// Files on their way into the record being edited.
+    pub fn adding(&self) -> usize {
+        self.editor.as_ref().map_or(0, |e| e.adding.len())
+    }
+
+    pub fn adding_fraction(&self) -> f32 {
+        let tasks = self.editor.iter().flat_map(|e| &e.adding).map(|(_, t)| t.progress.get());
+        let (done, total) = tasks.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        if total == 0 { 1.0 } else { done as f32 / total as f32 }
+    }
+
+    pub fn stop_adding(&mut self) {
+        for (_, task) in self.editor.iter_mut().flat_map(|e| e.adding.drain(..)) {
+            task.progress.cancel();
+        }
+    }
+
+    /// Collects the results of background work, whichever page is open.
+    pub fn poll(&mut self) {
+        match finished(&mut self.exporting) {
+            Some(Ok(path)) => {
+                self.message = format!("Saved an unencrypted copy to {}. Delete it when you're done.", path.display());
+            }
+            Some(Err(e)) => self.error = e,
+            None => {}
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.collect_attachments();
+        }
+    }
+
     /// Forgets the current selection and any edits.
     pub fn discard(&mut self, vault: &Vault) {
         let had_editor = self.editor.is_some();
@@ -67,13 +126,15 @@ impl Records {
 
     /// Clears everything but the owner filter, which stays while moving around.
     fn reset(&mut self) {
-        *self = Self { owner: self.owner.take(), ..Self::default() };
+        *self = Self { owner: self.owner.take(), exporting: self.exporting.take(), ..Self::default() };
     }
 
     pub fn save_draft(&mut self, vault: &mut Vault) {
         if self.unsaved()
             && let Some(mut editor) = self.editor.take()
         {
+            // Some may have arrived since the last frame.
+            editor.collect_attachments();
             for (_, task) in &editor.adding {
                 task.progress.cancel();
             }
@@ -134,13 +195,6 @@ impl Records {
         drive: &Drive,
         clip: &mut Clip,
     ) {
-        match finished(&mut self.exporting) {
-            Some(Ok(path)) => {
-                self.message = format!("Saved an unencrypted copy to {}. Delete it when you're done.", path.display());
-            }
-            Some(Err(e)) => self.error = e,
-            None => {}
-        }
         if let Some(viewer) = &mut self.viewer {
             if viewer.show(ui) {
                 self.viewer = None;
@@ -149,6 +203,10 @@ impl Records {
         }
         if self.editor.is_some() {
             return self.show_editor(ui, vault);
+        }
+        self.watch_import(ui, vault);
+        if self.import.is_some() {
+            return self.show_import(ui, vault);
         }
 
         Panel::left("records")
@@ -188,16 +246,21 @@ impl Records {
             if let Some(c) = new {
                 self.new_entry(c, vault);
             }
+            if matches!(category, None | Some(Category::Contact | Category::Account)) {
+                let about = "Contacts from a phone (.vcf), or a spreadsheet of contacts or passwords (.csv). You can also drop the file here.";
+                let button = ui.add_enabled(self.reading.is_none(), egui::Button::new("Import…"));
+                if button.on_hover_text(about).clicked()
+                    && let Some(path) =
+                        rfd::FileDialog::new().add_filter("Contacts or passwords", &["vcf", "csv", "txt"]).pick_file()
+                {
+                    self.read_import(ui.ctx(), path);
+                }
+            }
         }
         self.owner_filter(ui, vault);
-        let mut entries: Vec<&Entry> = vault
-            .index()
-            .entries
-            .iter()
-            .filter(|e| category.is_none_or(|c| e.category == c) && e.matches(search))
-            .filter(|e| self.owner.as_ref().is_none_or(|o| e.is_owned_by(o)))
-            .collect();
-        entries.sort_by_cached_key(|e| (!e.pinned, e.title.to_lowercase()));
+        self.refresh_list(vault, category, search);
+        let all = &vault.index().entries;
+        let entries: Vec<&Entry> = self.list.iter().flat_map(|l| &l.shown).filter_map(|i| all.get(*i)).collect();
         if entries.is_empty() {
             ui.add_space(8.0);
             muted(
@@ -212,8 +275,10 @@ impl Records {
             );
         }
         let mut open = None;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for e in entries {
+        // Rows are all the same height, so only those in sight need drawing.
+        let row = 66.0;
+        ScrollArea::vertical().auto_shrink(false).show_rows(ui, row, entries.len(), |ui, range| {
+            for e in &entries[range] {
                 if entry_row_selected(ui, e, self.selected.as_ref() == Some(&e.id)).clicked() {
                     open = Some(e.id.clone());
                 }
@@ -224,8 +289,98 @@ impl Records {
         }
     }
 
+    fn refresh_list(&mut self, vault: &Vault, category: Option<Category>, search: &str) {
+        let generation = vault.index().generation;
+        let key = ListKey { generation, category, search: search.to_owned(), owner: self.owner.clone() };
+        if self.list.as_ref().is_some_and(|l| l.key == key) {
+            return;
+        }
+        let entries = &vault.index().entries;
+        let mut shown: Vec<usize> = (0..entries.len())
+            .filter(|i| {
+                let e = &entries[*i];
+                category.is_none_or(|c| e.category == c)
+                    && self.owner.as_ref().is_none_or(|o| e.is_owned_by(o))
+                    && e.matches(search)
+            })
+            .collect();
+        shown.sort_by_cached_key(|i| (!entries[*i].pinned, entries[*i].title.to_lowercase()));
+        self.list = Some(List { key, shown, owners: vault.index().owners() });
+    }
+
+    fn read_import(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.error.clear();
+        self.message.clear();
+        self.reading = Some(Task::spawn(ctx, move |_: &Progress| import::read(&path)));
+    }
+
+    fn watch_import(&mut self, ui: &Ui, vault: &Vault) {
+        if !vault.read_only()
+            && let Some(file) = ui.ctx().input(|i| i.raw.dropped_files.first().cloned())
+        {
+            self.read_import(ui.ctx(), file.path().to_owned());
+        }
+        match finished(&mut self.reading) {
+            Some(Ok(entries)) => {
+                let found = entries.len();
+                let entries = import::without_duplicates(entries, &vault.index().entries);
+                let known = found - entries.len();
+                self.import = Some(Import { entries, known, owner: self.owner.clone().unwrap_or_default() });
+            }
+            Some(Err(e)) => self.error = e,
+            None => {}
+        }
+    }
+
+    fn show_import(&mut self, ui: &mut Ui, vault: &mut Vault) {
+        let Some(import) = &mut self.import else { return };
+        title(ui, "Import");
+        let kind = |c: Category| import.entries.iter().filter(|e| e.category == c).count();
+        ui.label(format!("New: {} contacts and {} accounts.", kind(Category::Contact), kind(Category::Account)));
+        if import.known > 0 {
+            muted(ui, format!("{} more are in the vault already, and will be left out.", import.known));
+        }
+        ui.horizontal(|ui| {
+            let label = ui.label("Owner of these records");
+            let edit = TextEdit::singleline(&mut import.owner).hint_text("Whose are they?").desired_width(200.0);
+            ui.add(edit).labelled_by(label.id);
+        });
+        let (go, cancel) = ui
+            .horizontal(|ui| {
+                (primary(ui, !import.entries.is_empty(), "Import").clicked(), ui.button("Cancel").clicked())
+            })
+            .inner;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for e in import.entries.iter().take(200) {
+                ui.label(&e.title);
+            }
+            if import.entries.len() > 200 {
+                muted(ui, format!("…and {} more", import.entries.len() - 200));
+            }
+        });
+        if cancel {
+            self.import = None;
+        } else if go && let Some(mut import) = self.import.take() {
+            for e in &mut import.entries {
+                e.person = import.owner.trim().to_owned();
+            }
+            let count = import.entries.len();
+            match vault.update(|index| index.entries.append(&mut import.entries)) {
+                Ok(()) => {
+                    self.message = format!(
+                        "Imported {count} records. The file they came from isn't encrypted: delete it, and empty the recycle bin."
+                    );
+                }
+                Err(e) => self.error = e.to_string(),
+            }
+        }
+    }
+
     fn owner_filter(&mut self, ui: &mut Ui, vault: &Vault) {
-        let owners = vault.index().owners();
+        let owners = match &self.list {
+            Some(list) if list.key.generation == vault.index().generation => list.owners.clone(),
+            _ => vault.index().owners(),
+        };
         // The last record of the chosen owner may have been changed or deleted.
         self.owner.take_if(|o| !o.is_empty() && !owners.iter().any(|p| p.to_lowercase() == o.to_lowercase()));
         if owners.is_empty() {
@@ -250,7 +405,16 @@ impl Records {
     }
 
     fn detail(&mut self, ui: &mut Ui, vault: &mut Vault, drive: &Drive, clip: &mut Clip) {
-        let Some(e) = self.selected.as_ref().and_then(|id| vault.entry(id)).cloned() else { return };
+        let Some(e) = self.selected.as_ref().and_then(|id| vault.entry(id)).cloned() else {
+            error(ui, &self.error);
+            if !self.message.is_empty() {
+                note(ui, color::success(), &self.message);
+            }
+            if self.reading.is_some() {
+                ui.spinner();
+            }
+            return;
+        };
         title(ui, &e.title);
         let (owner, color) = owner_text(&e);
         ui.label(RichText::new(owner).size(15.0).family(ck_ui::medium()).color(color));
@@ -336,7 +500,7 @@ impl Records {
             });
         }
         if let Some(task) = &self.exporting {
-            ui.add(ck_ui::progress(task.progress.fraction()));
+            ck_ui::progress(ui, task.progress.fraction());
         }
 
         if self.confirm_delete {
@@ -387,7 +551,6 @@ impl Records {
         for file in ui.ctx().input(|i| i.raw.dropped_files.clone()) {
             editor.attach(ui.ctx(), vault, file.path().to_owned());
         }
-        editor.collect_attachments();
 
         let mut save = false;
         let mut cancel = false;
@@ -506,7 +669,7 @@ impl Editor {
                     ui.selectable_value(&mut e.category, c, c.name());
                 }
             });
-            ui.checkbox(&mut e.pinned, "Show on Home");
+            ck_ui::checkbox(ui, &mut e.pinned, "Show on Home");
         });
 
         subtitle(ui, "Details");
@@ -520,7 +683,7 @@ impl Editor {
                         if ui.small_button("Remove").clicked() {
                             remove = Some(i);
                         }
-                        ui.checkbox(&mut f.hidden, "Hidden");
+                        ck_ui::checkbox(ui, &mut f.hidden, "Hidden");
                     });
                     label
                 })
@@ -579,7 +742,7 @@ impl Editor {
         for (name, task) in &self.adding {
             ui.horizontal(|ui| {
                 ui.label(name);
-                ui.add(ck_ui::progress(task.progress.fraction()).desired_width(200.0));
+                ck_ui::progress(ui, task.progress.fraction());
                 if danger(ui, true, "Stop").clicked() {
                     task.progress.cancel();
                 }

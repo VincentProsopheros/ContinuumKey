@@ -76,6 +76,8 @@ pub mod color {
         accent_soft: 0xF5F3FF, 0x1E1631;
         /// Badges and text selection.
         accent_tint: 0xEDE9FE, 0x2E2150;
+        /// Words found on a page.
+        highlight: 0xFDE68A, 0x854D0E;
         success: 0x0F766E, 0x2DD4BF;
         warning: 0xB45309, 0xFBBF24;
         danger: 0xBE123C, 0xFB7185;
@@ -428,8 +430,35 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-pub fn progress(fraction: f32) -> ProgressBar {
-    ProgressBar::new(fraction).fill(color::accent()).corner_radius(4).desired_height(8.0)
+/// A slim bar with the percentage beside it.
+pub fn progress(ui: &mut Ui, fraction: f32) {
+    let fraction = fraction.clamp(0.0, 1.0);
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 52.0).max(40.0);
+        let bar = ProgressBar::new(fraction).fill(color::accent()).corner_radius(4).desired_height(8.0);
+        ui.add(bar.desired_width(width));
+        ui.label(RichText::new(format!("{}%", (fraction * 100.0) as u32)).size(12.0).color(color::muted()));
+    });
+}
+
+/// Outlines of small controls need more contrast than those of big ones.
+fn outlined<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+            w.bg_stroke = Stroke::new(1.0, color::muted());
+        }
+        add(ui)
+    })
+    .inner
+}
+
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<String>) -> Response {
+    outlined(ui, |ui| ui.checkbox(checked, text.into()))
+}
+
+pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    outlined(ui, |ui| ui.radio(selected, text))
 }
 
 /// A centred column for forms, scrolling if the window is small.
@@ -492,7 +521,7 @@ pub fn tick(ui: &mut Ui, done: bool) {
         let points = [c + vec2(-3.5, 0.2), c + vec2(-1.0, 3.0), c + vec2(3.8, -3.0)];
         ui.painter().line(points.to_vec(), Stroke::new(2.0, color::canvas()));
     } else {
-        ui.painter().circle_stroke(c, 7.0, Stroke::new(1.5, color::strong()));
+        ui.painter().circle_stroke(c, 7.0, Stroke::new(1.5, color::muted()));
     }
 }
 
@@ -512,6 +541,20 @@ pub fn nav_item(ui: &mut Ui, selected: bool, name: &str, count: &str) -> Respons
         let bar = egui::Rect::from_min_size(r.rect.min + vec2(0.0, 7.0), vec2(3.0, r.rect.height() - 14.0));
         ui.painter().rect_filled(bar, 2.0, color::accent());
     }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    r
+}
+
+/// One of a row of choices, as a pill.
+pub fn tab(ui: &mut Ui, selected: bool, name: &str) -> Response {
+    let (fill, ink, line) = if selected {
+        (color::accent_soft(), color::text(), color::accent())
+    } else {
+        (color::canvas(), color::secondary(), color::hairline())
+    };
+    let button =
+        Button::new(RichText::new(name).color(ink)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(16);
+    let r = ui.add(button);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
     r
 }

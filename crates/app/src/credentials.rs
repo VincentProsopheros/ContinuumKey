@@ -170,7 +170,7 @@ impl Credentials {
         if self.existing.is_some() {
             card(ui, |ui| {
                 subtitle(ui, "Key card");
-                ui.checkbox(&mut self.keep_card, "Keep my current key card");
+                ck_ui::checkbox(ui, &mut self.keep_card, "Keep my current key card");
                 muted(
                     ui,
                     "Clear this if the card may have been lost, seen or copied. You'll get a new one, and the old one will stop working.",
@@ -178,7 +178,7 @@ impl Credentials {
             });
         }
         card(ui, |ui| {
-            if ui.radio(!self.use_app, "Key card only (most secure)").clicked() {
+            if ck_ui::radio(ui, !self.use_app, "Key card only (most secure)").clicked() {
                 self.use_app = false;
             }
             muted(
@@ -187,7 +187,7 @@ impl Credentials {
             );
         });
         card(ui, |ui| {
-            if ui.radio(self.use_app, "Key card, or a code from an authenticator app").clicked() {
+            if ck_ui::radio(ui, self.use_app, "Key card, or a code from an authenticator app").clicked() {
                 self.use_app = true;
             }
             muted(

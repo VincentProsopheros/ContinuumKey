@@ -116,6 +116,61 @@ pub fn open(key: &Key, aad: &[u8], sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> 
     open_with(key, nonce, aad, ct)
 }
 
+/// The master key while a vault is open. It is pinned in memory where the system allows,
+/// so that it is never written to a swap file, and wiped when dropped.
+pub struct LockedKey {
+    // Dropped in this order: unpinned, then given back.
+    _pinned: Option<region::LockGuard>,
+    /// A page of its own. Pinning works on whole pages, so sharing one would mean that
+    /// dropping one key unpins the other.
+    page: region::Allocation,
+}
+
+// SAFETY: the page belongs to this value alone and is only written on creation and drop.
+unsafe impl Send for LockedKey {}
+unsafe impl Sync for LockedKey {}
+
+impl LockedKey {
+    pub fn new(key: Key) -> Self {
+        let mut page = region::alloc(size_of::<Key>(), region::Protection::READ_WRITE).expect("out of memory");
+        // Failing (there is a small quota on some systems) is no reason to refuse to work.
+        let _pinned = region::lock(page.as_ptr::<u8>(), page.len()).ok();
+        // SAFETY: the page is writable, big enough, and aligned for anything.
+        unsafe { page.as_mut_ptr::<Key>().write(key) };
+        Self { _pinned, page }
+    }
+}
+
+impl std::ops::Deref for LockedKey {
+    type Target = Key;
+    fn deref(&self) -> &Key {
+        // SAFETY: holds a key from creation until drop.
+        unsafe { &*self.page.as_ptr::<Key>() }
+    }
+}
+
+impl Drop for LockedKey {
+    fn drop(&mut self) {
+        // SAFETY: as above, and nothing uses it afterwards. This wipes the key.
+        unsafe { std::ptr::drop_in_place(self.page.as_mut_ptr::<Key>()) }
+    }
+}
+
+impl Clone for LockedKey {
+    fn clone(&self) -> Self {
+        Self::new((**self).clone())
+    }
+}
+
+/// Keeps a crash from writing memory, with keys and records in it, to disk.
+pub fn disable_crash_dumps() {
+    #[cfg(unix)]
+    // SAFETY: plain system call with a valid pointer to a local struct.
+    unsafe {
+        libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Key card
 
@@ -339,6 +394,15 @@ mod tests {
         sealed[30] ^= 1;
         assert!(open(&key, b"ctx", &sealed).is_none());
         assert!(open(&key, b"ctx", b"short").is_none());
+    }
+
+    #[test]
+    fn locked_keys_are_independent() {
+        let first = LockedKey::new(Zeroizing::new([1; 32]));
+        let second = first.clone();
+        drop(first);
+        assert_eq!(second[..], [1; 32]);
+        std::thread::spawn(move || assert_eq!(second[..], [1; 32])).join().unwrap();
     }
 
     #[test]

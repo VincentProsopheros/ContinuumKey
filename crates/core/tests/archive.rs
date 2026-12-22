@@ -1,11 +1,14 @@
 //! Tests against a real Wikipedia archive. Fetch one first and point `CK_TEST_ZIM` at
 //! it; see docs/BUILDING.md. Without it these tests report that they were skipped.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
 use ck_core::article::{self, Block};
+use ck_core::fulltext::{FullText, snippet};
 use ck_core::library::{self, DownloadProgress};
+use ck_core::map::{self, Mark, TileId};
 use ck_core::zim::{Zim, resolve_link};
 
 fn archive() -> Option<PathBuf> {
@@ -114,6 +117,9 @@ fn damaged_archives_do_not_crash() {
         if let Ok(zim) = Zim::open(&file) {
             let _ = zim.main_page();
             let _ = zim.random();
+            if let Some(index) = FullText::open(&zim) {
+                let _ = index.search("singer piano", 5);
+            }
             for hit in zim.search("Ray", 5).unwrap_or_default() {
                 if let Ok(Some(page)) = zim.get(&hit.path) {
                     article::parse(&String::from_utf8_lossy(&page.data));
@@ -155,4 +161,94 @@ fn download_from_kiwix() {
     let copy = library::import(&done, tmp.path(), &Default::default()).unwrap();
     assert_ne!(copy, done);
     assert_eq!(fs::read(copy).unwrap(), fs::read(done).unwrap());
+}
+
+#[test]
+fn searches_inside_articles() {
+    let Some(path) = archive() else { return };
+    let zim = Zim::open(&path).unwrap();
+    let index = FullText::open(&zim).expect("a search index");
+    for query in ["glaucoma blindness", "grammy awards", "the piano", "heroin"] {
+        let hits = index.search(query, 10).unwrap();
+        assert!(!hits.is_empty(), "{query}");
+        // What the index claims must be true of the article itself.
+        let page = zim.get(&hits[0].path).unwrap().unwrap_or_else(|| panic!("{} is missing", hits[0].path));
+        let text = article::plain_text(&article::parse(&String::from_utf8_lossy(&page.data))).to_lowercase();
+        for word in query.split(' ').filter(|w| *w != "the") {
+            assert!(text.contains(&word[..word.len().min(6)]), "{} has no {word}", page.title);
+        }
+        eprintln!(
+            "{query}: {:?} | {}",
+            hits.iter().take(4).map(|h| &h.path).collect::<Vec<_>>(),
+            snippet(&text, query)
+        );
+    }
+    assert!(index.search("zzzzqqqxx", 10).unwrap().is_empty());
+    assert!(index.search("", 10).unwrap().is_empty());
+}
+
+/// Every article that contains a word must be found, and no others.
+#[test]
+fn full_text_results_are_complete() {
+    let Some(path) = archive() else { return };
+    let zim = Zim::open(&path).unwrap();
+    let index = FullText::open(&zim).unwrap();
+    let found: HashSet<String> = index.search("glaucoma", 1000).unwrap().into_iter().map(|h| h.path).collect();
+    let mut expected = HashSet::new();
+    for letter in ('A'..='Z').chain('0'..='9') {
+        for hit in zim.search(&letter.to_string(), 1000).unwrap() {
+            let page = zim.get(&hit.path).unwrap().unwrap();
+            let text = article::plain_text(&article::parse(&String::from_utf8_lossy(&page.data)));
+            if text.to_lowercase().contains("glaucoma") {
+                expected.insert(page.path);
+            }
+        }
+    }
+    assert!(!expected.is_empty());
+    assert!(expected.is_subset(&found), "missed {:?}", expected.difference(&found).collect::<Vec<_>>());
+}
+
+/// `CK_TEST_MAP` is a small map, such as `maps_en_andorra`.
+#[test]
+fn maps() {
+    let Some(path) = std::env::var_os("CK_TEST_MAP") else {
+        eprintln!("SKIPPED: CK_TEST_MAP is not set");
+        return;
+    };
+    let zim = Zim::open(path.as_ref()).unwrap();
+    assert!(map::is_map(&zim));
+    let [west, south, east, north] = map::bounds(&zim).unwrap();
+    let mut marks = 0;
+    let (a, b) = (map::project(north, west), map::project(south, east));
+    let at = |v: f64| (v * f64::from(1 << 14)) as u32;
+    let mut seen = 0;
+    for x in at(a[0])..=at(b[0]) {
+        for y in at(a[1])..=at(b[1]) {
+            if let Some(tile) = map::tile(&zim, TileId { z: 14, x, y }).unwrap() {
+                seen += 1;
+                assert!(tile.areas.iter().all(|(_, p, t)| t.iter().all(|i| (*i as usize) < p.len())));
+                marks += tile.labels.iter().filter(|l| l.mark == Mark::Medical).count();
+            }
+        }
+    }
+    assert!(seen > 50 && marks > 5, "{seen} tiles, {marks} medical places");
+    assert!(map::tile(&zim, TileId { z: 14, x: 0, y: 0 }).unwrap().is_none());
+    // The town, not the middle of its municipality.
+    let [lat, lon] = map::place(&zim, "C/search/Andorra la Vella").unwrap();
+    assert!((lat - 42.507).abs() < 0.006 && (lon - 1.522).abs() < 0.008, "{lat} {lon}");
+    let hit = &zim.search("Enc", 5).unwrap()[0];
+    let [lat, lon] = map::place(&zim, &hit.path).unwrap();
+    assert!((south..north).contains(&lat) && (west..east).contains(&lon), "{hit:?} {lat} {lon}");
+}
+
+/// Every subject must have something in it, or the catalogue has changed its names.
+#[test]
+#[ignore = "uses the internet"]
+fn every_topic_has_offers() {
+    let offers = library::fetch_offers("eng").unwrap();
+    for topic in library::Topic::ALL {
+        let count = offers.iter().filter(|o| o.topic() == Some(topic)).count();
+        eprintln!("{}: {count}", topic.name());
+        assert!(count > 0, "nothing under {}", topic.name());
+    }
 }

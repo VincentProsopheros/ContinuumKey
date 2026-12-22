@@ -11,5 +11,6 @@ fn root() -> Option<PathBuf> {
 }
 
 fn main() {
+    ck_core::crypto::disable_crash_dumps();
     ck_ui::run("ContinuumKey", [1120.0, 760.0], |cc| Box::new(continuumkey::App::new(&cc.egui_ctx, root().as_deref())));
 }

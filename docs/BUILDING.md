@@ -43,6 +43,12 @@ push tries again.
 - The programs show the number of their release. It is passed to the build as `CK_VERSION`.
 - To push without making a release, put `[skip ci]` in the commit message.
 
+## Dependencies
+
+Dependabot proposes updates every week, and the *Security audit* workflow looks for known
+vulnerabilities. For Dependabot's own alerts, turn them on in the repository's settings, under *Advanced
+Security*. The licence texts that go onto each drive are collected by `cargo xtask kit`.
+
 ## Signing
 
 The programs are unsigned unless you arrange it. For macOS set `CK_CODESIGN_ID` to a Developer ID and
@@ -52,7 +58,7 @@ notarise the result. For Windows, sign the `.exe` files in `dist/parts` before r
 ## Tests
 
 ```
-cargo test -p ck-core -p continuumkey-setup --lib --tests -- --test-threads=1
+cargo test -p ck-core -p ck-hardware -p continuumkey-setup -p continuumkey-text
 cargo test -p continuumkey -- --test-threads=1
 ```
 
@@ -62,19 +68,24 @@ drivers, hence `--test-threads=1`.
 | Variable | Effect |
 |---|---|
 | `CK_TEST_ZIM` | Path of a Wikipedia archive for the reader tests. Use a `wikipedia_en_ray-charles_maxi_*.zim` (3 to 30 MB) from <https://download.kiwix.org/zim/wikipedia/>. Without it those tests skip themselves. |
+| `CK_TEST_MAP` | Path of a small map, such as `maps_en_andorra_*.zim` (130 MB) from <https://download.kiwix.org/zim/maps/> |
+| `CK_TEST_GUIDE` | Path of `zimgit-water_en_*.zim` (21 MB) from <https://download.kiwix.org/zim/other/> |
+| `CK_TEST_HEIC` | Path of any HEIC photo |
 | `CK_SHOTS` | Folder for screenshots of every screen, such as those in `docs/screenshots`. The installer's may show paths from your computer. |
 | `CK_RENDERER=glow` | Makes the app try OpenGL first |
 | `CK_THEME=light` or `dark` | Overrides the system's light or dark setting, in the programs and in screenshots |
 
 `cargo test -p ck-core --test archive -- --ignored` also tests a real download.
 
-No test erases a drive. Before a release, test the installer with a spare USB stick on each system.
+No test erases a drive or uses a real security key. Before a release, try the installer with a spare USB
+stick, and a security key if you have one, on each system.
 
 ## Layout
 
 | Crate | Contents |
 |---|---|
 | `crates/core` | Vault, cryptography, drive layout, ZIM reader, downloads |
+| `crates/hardware` | FIDO2 security keys |
 | `crates/ui` | Theme and widgets shared by both windows |
 | `crates/app` | The app on the drive |
 | `crates/cli` | Text-mode reader |
