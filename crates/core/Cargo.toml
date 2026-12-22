@@ -23,7 +23,7 @@ ruzstd = "0.9"
 lzma-rs = "0.3"
 scraper = { version = "0.29", default-features = false }
 quick-xml = "0.43"
-fs4 = "0.13"
+fs4 = "1.1"
 region = "3"
 rust-stemmers = "1.2"
 miniz_oxide = "0.8"
